@@ -1040,13 +1040,24 @@ function setupBindings() {
   });
 
   // Notification & PWA Modal
-  const openNotifyModal = () => {
+  const openNotifyModal = async () => {
     $("inp-ntfy-topic").value = state.ntfy_topic || "";
     setToggleBtn($("btn-sound-toggle"), state.sound_enabled);
     if ("Notification" in window && Notification.permission === "default") {
       Notification.requestPermission().catch(() => {});
     }
     $("modal-notify").classList.remove("hidden");
+    try {
+      const dev = await api("/api/device");
+      const lines = [
+        `固定網址：${dev.url}`,
+        `裝置識別 ID：${dev.device_id}${dev.dual_link ? "（有線＋Wi-Fi 同時連線，已辨識為同一台裝置）" : ""}`,
+        ...(dev.interfaces || []).map(
+          (i) => `• ${i.type === "wifi" ? "Wi-Fi 無線" : i.type === "ethernet" ? "有線區網" : i.name} (${i.name}): http://${i.ip}:${dev.port}`
+        ),
+      ];
+      $("device-net-info").textContent = lines.join("\n");
+    } catch (_) {}
   };
   $("btn-open-notify").addEventListener("click", openNotifyModal);
   $("mb-btn-notify").addEventListener("click", openNotifyModal);
@@ -1343,8 +1354,14 @@ function setupBindings() {
   setupBindings();
   await loadProfiles();
   try {
-    const initial = await api("/api/state");
+    const [initial, dev] = await Promise.all([api("/api/state"), api("/api/device").catch(() => null)]);
     applyServerState(initial);
+    if (dev) {
+      const nics = (dev.interfaces || [])
+        .map((i) => (i.type === "wifi" ? "Wi-Fi" : i.type === "ethernet" ? "有線" : i.name))
+        .join("+");
+      $("brand-device-sub").textContent = `${dev.mdns_host}:${dev.port} · ${nics || "LAN"} · ID:${dev.device_id.slice(0, 6)}`;
+    }
   } catch (e) {
     console.error(e);
   }

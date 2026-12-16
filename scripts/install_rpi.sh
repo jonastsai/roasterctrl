@@ -13,7 +13,8 @@
 #   ./scripts/install_rpi.sh [選項]
 #
 # 選項：
-#   --port <PORT>            Web 服務埠號 (預設: 8000)
+#   --port <PORT>            Web 服務起始埠號，若衝突將自動 +100 (預設: 8600)
+#   --hostname <NAME>        設定 mDNS 固定主機名，區網以 <NAME>.local 連線 (預設: roaster)
 #   --serial <DEVICE>        模組 B USB 序列埠路徑 (預設: /dev/ttyUSB0)
 #   --mode <hardware|simulator> 啟動預設模式 (預設: hardware)
 #   --no-service             僅安裝 Python 環境，不安裝 systemd 服務
@@ -29,7 +30,8 @@ APP_DIR="${REPO_DIR}/app"
 VENV_DIR="${APP_DIR}/.venv"
 SERVICE_NAME="roaster-console"
 
-PORT="8000"
+PORT="8600"
+MDNS_HOST="roaster"
 SERIAL_PORT="/dev/ttyUSB0"
 DEFAULT_MODE="hardware"
 INSTALL_SERVICE="true"
@@ -43,6 +45,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --port)
       PORT="$2"
+      shift 2
+      ;;
+    --hostname)
+      MDNS_HOST="$2"
       shift 2
       ;;
     --serial)
@@ -156,20 +162,25 @@ if [[ "${INSTALL_SERVICE}" == "true" ]]; then
   fi
 
   UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+  ${SUDO} touch /etc/avahi/services/roaster-console.service 2>/dev/null || true
+  ${SUDO} chown "${RUN_USER}:${RUN_USER}" /etc/avahi/services/roaster-console.service 2>/dev/null || true
+
   ${SUDO} tee "${UNIT_PATH}" >/dev/null <<EOF
 [Unit]
 Description=Skywalker Roaster Web Console (黑武士烘豆機控制台)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
 
 [Service]
 Type=simple
 User=${RUN_USER}
 SupplementaryGroups=dialout
 WorkingDirectory=${APP_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn backend.main:app --host 0.0.0.0 --port ${PORT}
+ExecStart=${VENV_DIR}/bin/python3 ${APP_DIR}/run_server.py
 Restart=always
 RestartSec=3
+Environment=ROASTER_BASE_PORT=${PORT}
+Environment=ROASTER_PORT_STEP=100
 Environment=ROASTER_SERIAL_PORT=${SERIAL_PORT}
 Environment=ROASTER_DEFAULT_MODE=${DEFAULT_MODE}
 Environment=PYTHONUNBUFFERED=1
@@ -182,11 +193,15 @@ EOF
   ${SUDO} systemctl enable "${SERVICE_NAME}.service"
   ${SUDO} systemctl restart "${SERVICE_NAME}.service"
 
-  # 5. 健康檢查
+  # 5. 健康檢查（讀取實際自動分配之埠號）
   echo "[5/5] 驗證服務啟動狀態..."
   HEALTH_OK="false"
-  for _ in $(seq 1 15); do
-    if curl -sf "http://127.0.0.1:${PORT}/api/state" >/dev/null 2>&1; then
+  ACTIVE_PORT="${PORT}"
+  for _ in $(seq 1 18); do
+    if [[ -f "${APP_DIR}/data/active_port" ]]; then
+      ACTIVE_PORT="$(cat "${APP_DIR}/data/active_port" 2>/dev/null || echo "${PORT}")"
+    fi
+    if curl -sf "http://127.0.0.1:${ACTIVE_PORT}/api/state" >/dev/null 2>&1; then
       HEALTH_OK="true"
       break
     fi
@@ -198,9 +213,10 @@ EOF
     echo ""
     echo "============================================================"
     echo "  ✅ 安裝並啟動成功！"
-    echo "  本機網址 : http://127.0.0.1:${PORT}"
+    echo "  固定網址 : http://$(hostname).local:${ACTIVE_PORT}"
+    echo "  本機網址 : http://127.0.0.1:${ACTIVE_PORT}"
     if [[ -n "${LAN_IP}" ]]; then
-      echo "  區網網址 : http://${LAN_IP}:${PORT}"
+      echo "  區網網址 : http://${LAN_IP}:${ACTIVE_PORT}"
     fi
     echo ""
     echo "  常用服務管理指令："

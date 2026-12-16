@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import socket
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -91,6 +94,70 @@ class SaveRoastRequest(BaseModel):
     green_weight_g: Optional[float] = None
     roasted_weight_g: Optional[float] = None
     notes: Optional[str] = None
+
+
+# ---- Device Identity & Dual-NIC Awareness ----
+def _get_device_id() -> str:
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            val = Path(p).read_text(encoding="utf-8").strip()
+            if val:
+                return val[:12]
+        except Exception:
+            pass
+    return socket.gethostname()
+
+
+def _get_network_interfaces() -> List[Dict[str, str]]:
+    """Return active non-loopback IPv4 interfaces (e.g. eth0 + wlan0) on this device."""
+    out: List[Dict[str, str]] = []
+    try:
+        raw = subprocess.check_output(
+            ["ip", "-j", "-4", "addr", "show", "up"],
+            text=True,
+            timeout=2,
+        )
+        for iface in json.loads(raw):
+            name = iface.get("ifname", "")
+            if not name or name == "lo" or name.startswith(("docker", "br-", "veth")):
+                continue
+            addrs = [a.get("local") for a in iface.get("addr_info", []) if a.get("family") == "inet"]
+            if not addrs:
+                continue
+            kind = "wifi" if name.startswith("wl") else ("ethernet" if name.startswith(("eth", "en")) else "other")
+            out.append({"name": name, "type": kind, "ip": addrs[0]})
+    except Exception:
+        pass
+    return out
+
+
+def _get_active_port() -> int:
+    env_p = os.environ.get("ROASTER_ACTIVE_PORT")
+    if env_p and env_p.isdigit():
+        return int(env_p)
+    try:
+        return int((DATA_DIR / "active_port").read_text(encoding="utf-8").strip())
+    except Exception:
+        return 8600
+
+
+@app.get("/api/device")
+async def get_device_info() -> Dict[str, Any]:
+    hostname = socket.gethostname()
+    mdns_host = f"{hostname}.local"
+    port = _get_active_port()
+    ifaces = _get_network_interfaces()
+    has_eth = any(i["type"] == "ethernet" for i in ifaces)
+    has_wifi = any(i["type"] == "wifi" for i in ifaces)
+    return {
+        "device_id": _get_device_id(),
+        "hostname": hostname,
+        "mdns_host": mdns_host,
+        "port": port,
+        "url": f"http://{mdns_host}:{port}",
+        "interfaces": ifaces,
+        "dual_link": has_eth and has_wifi,
+    }
 
 
 # ---- REST API ----

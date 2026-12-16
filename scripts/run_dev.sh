@@ -3,7 +3,7 @@
 # Skywalker Roaster Console - 前景啟動腳本 (開發 / 測試 / 模擬模式)
 #
 # 用法：
-#   ./scripts/run_dev.sh                         # 預設實機模式 (/dev/ttyUSB0, port 8000)
+#   ./scripts/run_dev.sh                         # 預設實機模式 (/dev/ttyUSB0, 起始 port 8600, 衝突 +100)
 #   ./scripts/run_dev.sh --simulator             # 離線模擬模式啟動
 #   ./scripts/run_dev.sh --serial /dev/ttyUSB1   # 指定序列埠
 #   ./scripts/run_dev.sh --port 8080             # 指定埠號
@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "${SCRIPT_DIR}/../app" && pwd)"
 VENV_DIR="${APP_DIR}/.venv"
 
-PORT="8000"
+PORT="8600"
 SERIAL_PORT="${ROASTER_SERIAL_PORT:-/dev/ttyUSB0}"
 MODE="${ROASTER_DEFAULT_MODE:-hardware}"
 
@@ -52,8 +52,10 @@ if [[ ! -x "${VENV_DIR}/bin/uvicorn" ]]; then
 fi
 
 cd "${APP_DIR}"
+export ROASTER_BASE_PORT="${PORT}"
+export ROASTER_PORT_STEP="100"
 export ROASTER_SERIAL_PORT="${SERIAL_PORT}"
 export ROASTER_DEFAULT_MODE="${MODE}"
 
-echo "啟動黑武士烘豆控制台: http://0.0.0.0:${PORT} (mode=${MODE}, serial=${SERIAL_PORT})"
-exec "${VENV_DIR}/bin/uvicorn" backend.main:app --host 0.0.0.0 --port "${PORT}"
+echo "啟動黑武士烘豆控制台 (起始 port=${PORT}, 衝突自動 +100, mode=${MODE}, serial=${SERIAL_PORT})"
+exec "${VENV_DIR}/bin/python3" "${APP_DIR}/run_server.py"
