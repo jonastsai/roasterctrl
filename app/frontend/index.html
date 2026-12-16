@@ -2,7 +2,13 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="黑武士烘豆" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -31,6 +37,7 @@
           <span class="mini-time" id="mini-time">00:00</span>
         </div>
         <div class="hw-badge" id="hw-status-badge">🔥 實機控制</div>
+        <button class="btn btn-outline btn-xs" id="btn-open-notify" title="下豆提醒音效 / 手機鎖屏推播 / 加入主畫面 App">🔔 提醒</button>
         <button class="sim-switch-btn" id="btn-sim-toggle" data-sim="false" title="預設關閉（實機模式）；開啟可進入離線模擬">
           <span class="sim-switch-dot"></span>
           <span id="sim-toggle-label">模擬模式：關</span>
@@ -336,12 +343,15 @@
         <div class="filter-chips" id="trait-chips">
           <button class="trait-chip active" data-trait="all">全部特性</button>
           <button class="trait-chip" data-trait="肯亞">🇰🇪 肯亞</button>
-          <button class="trait-chip" data-trait="衣索比亞">🇪🇹 耶加雪菲 / 衣索比亞</button>
+          <button class="trait-chip" data-trait="衣索比亞">🇪🇹 耶加雪菲</button>
+          <button class="trait-chip" data-trait="哥斯大黎加">🇨🇷 哥斯大黎加</button>
+          <button class="trait-chip" data-trait="巴拿馬">🇵🇦 巴拿馬</button>
           <button class="trait-chip" data-trait="中南美">🌎 中南美</button>
-          <button class="trait-chip" data-trait="亞洲">🇮🇩 亞洲 / 曼特寧</button>
-          <button class="trait-chip" data-trait="極硬豆 SHB">💎 高山極硬豆 SHB</button>
+          <button class="trait-chip" data-trait="亞洲">🇮🇩 亞洲</button>
+          <button class="trait-chip" data-trait="極硬豆 SHB">💎 極硬豆 SHB</button>
           <button class="trait-chip" data-trait="水洗">💧 水洗</button>
           <button class="trait-chip" data-trait="日曬">☀️ 日曬</button>
+          <button class="trait-chip" data-trait="蜜處理">🍯 蜜處理</button>
         </div>
       </section>
 
@@ -433,6 +443,57 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" data-close="modal-mode">取消</button>
         <button type="button" class="btn btn-primary" id="btn-confirm-mode">確認切換</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Sticky Bottom Tab Bar -->
+  <nav class="mobile-bottom-nav" aria-label="手機底部導覽">
+    <button class="mb-tab active" data-view="console"><span>🔥</span><b>控制</b></button>
+    <button class="mb-tab" data-view="profiles"><span>📚</span><b>曲線庫</b></button>
+    <button class="mb-tab" data-view="history"><span>🗂️</span><b>紀錄</b></button>
+    <button class="mb-tab" id="mb-btn-notify"><span>🔔</span><b>提醒</b></button>
+  </nav>
+
+  <!-- Notification & Mobile PWA Guide Modal -->
+  <div id="modal-notify" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-notify"></div>
+    <div class="modal-box card">
+      <h3>🔔 準備下豆提醒 &amp; 手機獨立 App 設定</h3>
+      <div class="form-grid">
+        <div class="aux-row">
+          <div class="aux-info">
+            <div class="aux-name">🔊 音效、語音播報與手機震動</div>
+            <div class="aux-hint">預熱就緒、接近下豆溫（差 3°C）時自動提示</div>
+          </div>
+          <button class="toggle-btn" id="btn-sound-toggle" data-on="true">ON</button>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-test-sound">▶ 測試語音與蜂鳴提醒</button>
+
+        <div style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
+          <label>
+            <span>📲 手機鎖屏推播（選用免費 ntfy App，鎖屏／背景也能收到通知）</span>
+            <input type="text" id="inp-ntfy-topic" placeholder="自訂專屬頻道名，例如：jonas-roaster-8899" />
+          </label>
+          <div class="muted" style="font-size:11px; margin-top:5px; line-height:1.5;">
+            在 iPhone / Android 安裝免費 <b>ntfy</b> App 並訂閱上方同一頻道名，RPI 會在預熱完成與準備下豆時直接推播到手機鎖屏。
+          </div>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-save-ntfy">儲存頻道</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-test-ntfy">發送手機測試推播</button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
+          <div style="font-weight:700; font-size:13px; margin-bottom:4px;">📱 變成手機獨立全螢幕 App（PWA）</div>
+          <div class="muted" style="font-size:12px; line-height:1.6;">
+            • <b>iPhone / iPad (Safari)</b>：點底部「分享」圖示 → 選擇「<b>加入主畫面</b>」<br/>
+            • <b>Android (Chrome)</b>：點右上角選單 → 選擇「<b>安裝應用程式 / 加到主畫面</b>」
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close="modal-notify">關閉</button>
       </div>
     </div>
   </div>

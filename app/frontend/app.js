@@ -5,6 +5,8 @@ const state = {
   preheat_target: 200,
   preheat_ready: false,
   auto_schedule: true,
+  ntfy_topic: "",
+  sound_enabled: true,
   comm_log: [],
   telemetry: {
     connected: false,
@@ -47,6 +49,53 @@ const state = {
 
 let ws = null;
 let draggingSlider = null;
+let lastNotifiedPreheat = false;
+let lastNotifiedNearDrop = false;
+let audioCtx = null;
+
+function playBeepPattern(urgent = false) {
+  if (!state.sound_enabled) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx && AudioCtor) audioCtx = new AudioCtor();
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const freqs = urgent ? [880, 1175, 880, 1175] : [660, 880];
+    freqs.forEach((f, idx) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = f;
+      gain.gain.value = 0.16;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      const t0 = audioCtx.currentTime + idx * 0.22;
+      osc.start(t0);
+      osc.stop(t0 + 0.16);
+    });
+  } catch (_) {}
+  if (navigator.vibrate) {
+    navigator.vibrate(urgent ? [260, 120, 260, 120, 320] : [180, 100, 180]);
+  }
+}
+
+function speakAlert(text, urgent = false) {
+  playBeepPattern(urgent);
+  if (state.sound_enabled && "speechSynthesis" in window) {
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "zh-TW";
+      u.rate = 1.05;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
+  }
+  if ("Notification" in window && Notification.permission === "granted") {
+    try {
+      new Notification("黑武士烘豆提醒", { body: text, icon: "/static/icon-192.png" });
+    } catch (_) {}
+  }
+}
 
 // ---- Helpers ----
 const $ = (id) => document.getElementById(id);
@@ -125,6 +174,7 @@ function applyServerState(msg) {
   if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
   if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
   if ("auto_schedule" in msg) state.auto_schedule = msg.auto_schedule;
+  if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
   if (Array.isArray(msg.comm_log)) state.comm_log = msg.comm_log;
   if (msg.telemetry) state.telemetry = msg.telemetry;
   if (msg.metrics) state.metrics = msg.metrics;
@@ -200,15 +250,28 @@ function renderLiveUI() {
     banner.classList.add("hidden");
   }
 
-  // Preheat Ready / Near Drop Banner
+  // Preheat Ready / Near Drop Banner + Local Audio/Voice/Vibration Alerts
   const stBanner = $("status-banner");
-  if (state.phase === "PREHEAT" && state.preheat_ready) {
+  const isPreheatReady = state.phase === "PREHEAT" && state.preheat_ready;
+  const isNearDrop = !!m.near_drop_alert;
+
+  if (isPreheatReady && !lastNotifiedPreheat) {
+    speakAlert(`預熱已達目標 ${Math.round(state.preheat_target)} 度，可以準備入豆！`, false);
+  }
+  lastNotifiedPreheat = isPreheatReady;
+
+  if (isNearDrop && !lastNotifiedNearDrop) {
+    speakAlert(`豆溫已達 ${t.bt.toFixed(0)} 度，即將到達目標下豆溫，請準備下豆冷卻！`, true);
+  }
+  lastNotifiedNearDrop = isNearDrop;
+
+  if (isPreheatReady) {
     stBanner.className = "status-banner";
     stBanner.textContent = `✅ 預熱已達目標 ${state.preheat_target}°C（已自動停止升溫並恆溫保持中）— 請倒入生豆並按下「⬇️ 入豆 Charge」`;
   } else if (state.phase === "PREHEAT") {
     stBanner.className = "status-banner warn";
-    stBanner.textContent = `🔥 自動預熱控溫中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（到達後將自動降火停溫，不會繼續往上飆）`;
-  } else if (m.near_drop_alert) {
+    stBanner.textContent = `🔥 自動平滑預熱中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（接近目標會自動遞減火力滑入目標溫）`;
+  } else if (isNearDrop) {
     stBanner.className = "status-banner warn";
     stBanner.textContent = `🔔 接近曲線目標下豆溫（${state.ghost.drop_temp}°C）！請留意一爆聲與豆色，準備按「❄️ 下豆冷卻 Drop」`;
   } else {
@@ -920,7 +983,7 @@ async function selectHistoryItem(id) {
 
 // ---- Navigation & Event Bindings ----
 function switchView(viewName) {
-  document.querySelectorAll(".nav-tab").forEach((t) => {
+  document.querySelectorAll(".nav-tab, .mb-tab[data-view]").forEach((t) => {
     t.classList.toggle("active", t.dataset.view === viewName);
   });
   document.querySelectorAll(".view").forEach((v) => {
@@ -971,9 +1034,45 @@ function bindSlider(elId, lblId, key, suffix = "") {
 }
 
 function setupBindings() {
-  // Tabs
-  document.querySelectorAll(".nav-tab").forEach((btn) => {
+  // Tabs (Desktop + Mobile Bottom Bar)
+  document.querySelectorAll(".nav-tab, .mb-tab[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  // Notification & PWA Modal
+  const openNotifyModal = () => {
+    $("inp-ntfy-topic").value = state.ntfy_topic || "";
+    setToggleBtn($("btn-sound-toggle"), state.sound_enabled);
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+    $("modal-notify").classList.remove("hidden");
+  };
+  $("btn-open-notify").addEventListener("click", openNotifyModal);
+  $("mb-btn-notify").addEventListener("click", openNotifyModal);
+  $("btn-sound-toggle").addEventListener("click", () => {
+    state.sound_enabled = !state.sound_enabled;
+    setToggleBtn($("btn-sound-toggle"), state.sound_enabled);
+    showToast(state.sound_enabled ? "🔊 已開啟音效與語音提醒" : "🔇 已靜音");
+  });
+  $("btn-test-sound").addEventListener("click", () => {
+    speakAlert("黑武士提醒測試：即將到達下豆溫度，請準備下豆冷卻！", true);
+  });
+  $("btn-save-ntfy").addEventListener("click", async () => {
+    const topic = $("inp-ntfy-topic").value.trim();
+    await api("/api/settings", "POST", { ntfy_topic: topic });
+    showToast(topic ? `✓ 已儲存手機推播頻道：${topic}` : "已清除手機推播頻道");
+  });
+  $("btn-test-ntfy").addEventListener("click", async () => {
+    const topic = $("inp-ntfy-topic").value.trim();
+    if (!topic) { showToast("請先輸入 ntfy 頻道名稱"); return; }
+    try {
+      await api("/api/settings", "POST", { ntfy_topic: topic });
+      await api("/api/notify/test", "POST");
+      showToast("📲 測試推播已發送至手機！");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Sliders
@@ -1238,6 +1337,9 @@ function setupBindings() {
 
 // ---- Boot ----
 (async function init() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
   setupBindings();
   await loadProfiles();
   try {

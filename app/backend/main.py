@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -65,6 +66,7 @@ class SettingsRequest(BaseModel):
     preheat_target: Optional[float] = Field(None, ge=60.0, le=230.0)
     auto_schedule: Optional[bool] = None
     green_weight_g: Optional[float] = Field(None, ge=50.0, le=1000.0)
+    ntfy_topic: Optional[str] = None
 
 
 class SimConfigRequest(BaseModel):
@@ -99,14 +101,12 @@ async def get_state() -> Dict[str, Any]:
 
 @app.post("/api/control")
 async def set_control(cmd: ControlCommand) -> Dict[str, Any]:
-    try:
-        # If user manually changes heat/vent during ROASTING or PREHEAT, pause auto-control so we never fight them
+    def _do() -> None:
         if cmd.manual_override and (cmd.heat is not None or cmd.vent is not None):
             if manager.phase == "ROASTING" and manager.auto_schedule:
                 manager.auto_schedule = False
             elif manager.phase == "PREHEAT":
                 manager.phase = "IDLE"
-
         if cmd.heat is not None:
             manager.driver.set_heat(cmd.heat)
         if cmd.vent is not None:
@@ -118,6 +118,9 @@ async def set_control(cmd: ControlCommand) -> Dict[str, Any]:
         if cmd.cool is not None:
             manager.driver.set_cool(cmd.cool)
         manager.telemetry = manager.driver.read()
+
+    try:
+        await asyncio.to_thread(_do)
         await manager.broadcast(include_samples=False)
         return manager.get_snapshot(include_samples=False)
     except Exception as exc:
@@ -133,31 +136,54 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
         manager.auto_schedule = req.auto_schedule
         if req.auto_schedule and manager.phase == "ROASTING":
             manager._last_applied_stage_idx = -1
-            manager._apply_auto_schedule()
+            await asyncio.to_thread(manager._apply_auto_schedule)
     if req.green_weight_g is not None:
         manager.batch_meta["green_weight_g"] = req.green_weight_g
+    if req.ntfy_topic is not None:
+        manager.set_ntfy_topic(req.ntfy_topic)
     await manager.broadcast(include_samples=False)
     return manager.get_snapshot(include_samples=False)
 
 
+@app.post("/api/notify/test")
+async def test_push() -> Dict[str, Any]:
+    if not manager.ntfy_topic:
+        raise HTTPException(status_code=400, detail="請先輸入 ntfy 推播頻道名稱")
+    ok = await asyncio.to_thread(
+        manager.send_push_notification,
+        "Roaster Test",
+        "黑武士烘豆控制台測試通知：收到這則訊息代表手機鎖屏推播已設定成功！",
+        "default",
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail="推播發送失敗，請確認 RPI 網路可連線 ntfy.sh")
+    return {"ok": True}
+
+
 @app.post("/api/estop")
 async def emergency_stop() -> Dict[str, Any]:
-    manager.auto_schedule = False
-    if manager.phase == "PREHEAT":
-        manager.phase = "IDLE"
-    manager.driver.estop()
-    manager.telemetry = manager.driver.read()
+    def _do() -> None:
+        manager.auto_schedule = False
+        if manager.phase == "PREHEAT":
+            manager.phase = "IDLE"
+        manager.driver.estop()
+        manager.telemetry = manager.driver.read()
+
+    await asyncio.to_thread(_do)
     await manager.broadcast(include_samples=False)
     return {"ok": True, "state": manager.get_snapshot(include_samples=False)}
 
 
 @app.post("/api/power_off")
 async def power_off() -> Dict[str, Any]:
-    manager.auto_schedule = False
-    manager.driver.power_off()
-    manager.telemetry = manager.driver.read()
-    if manager.phase in ("PREHEAT", "COOLING"):
-        manager.phase = "IDLE"
+    def _do() -> None:
+        manager.auto_schedule = False
+        manager.driver.power_off()
+        manager.telemetry = manager.driver.read()
+        if manager.phase in ("PREHEAT", "COOLING"):
+            manager.phase = "IDLE"
+
+    await asyncio.to_thread(_do)
     await manager.broadcast(include_samples=False)
     return {"ok": True, "state": manager.get_snapshot(include_samples=False)}
 
@@ -165,7 +191,7 @@ async def power_off() -> Dict[str, Any]:
 @app.post("/api/preheat")
 async def start_preheat(req: Optional[PreheatRequest] = None) -> Dict[str, Any]:
     target = req.target_temp if req else None
-    manager.start_preheat(target_temp=target)
+    await asyncio.to_thread(manager.start_preheat, target)
     await manager.broadcast(include_samples=False)
     return manager.get_snapshot(include_samples=False)
 
@@ -173,7 +199,7 @@ async def start_preheat(req: Optional[PreheatRequest] = None) -> Dict[str, Any]:
 @app.post("/api/event")
 async def trigger_event(req: EventRequest) -> Dict[str, Any]:
     try:
-        ev = manager.mark_event(req.event, auto_cool_on_drop=req.auto_cool_on_drop)
+        ev = await asyncio.to_thread(manager.mark_event, req.event, req.auto_cool_on_drop)
         await manager.broadcast(include_samples=True)
         return {"ok": True, "event": ev, "state": manager.get_snapshot(include_samples=True)}
     except ValueError as exc:
@@ -190,7 +216,7 @@ async def reset_session() -> Dict[str, Any]:
 @app.post("/api/mode")
 async def switch_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
     try:
-        snap = manager.switch_mode(req.mode, port=req.port)
+        snap = await asyncio.to_thread(manager.switch_mode, req.mode, req.port)
         await manager.broadcast(include_samples=True)
         return snap
     except Exception as exc:
@@ -200,7 +226,7 @@ async def switch_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
 @app.post("/api/reconnect")
 async def reconnect_hw() -> Dict[str, Any]:
     try:
-        snap = manager.reconnect_hardware()
+        snap = await asyncio.to_thread(manager.reconnect_hardware)
         await manager.broadcast(include_samples=True)
         return snap
     except Exception as exc:
@@ -327,3 +353,13 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+
+@app.get("/manifest.json")
+async def pwa_manifest() -> FileResponse:
+    return FileResponse(str(FRONTEND_DIR / "manifest.json"), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+async def pwa_sw() -> FileResponse:
+    return FileResponse(str(FRONTEND_DIR / "sw.js"), media_type="application/javascript")

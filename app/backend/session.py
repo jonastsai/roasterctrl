@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import WebSocket
@@ -61,6 +64,13 @@ class RoastSessionManager:
         self.auto_schedule: bool = True
         self._last_applied_stage_idx: int = -1
         self._last_preheat_ctrl: tuple[int, int] = (-1, -1)
+        self._last_preheat_adj_wall: float = 0.0
+
+        # Optional ntfy.sh mobile push notification topic (persisted next to DB)
+        self._prefs_path: Path = storage.db_path.parent / "prefs.json"
+        self.ntfy_topic: str = self._load_prefs().get("ntfy_topic", "")
+        self._notified_preheat: bool = False
+        self._notified_near_drop: bool = False
 
         # Live metadata for current batch
         self.batch_meta: Dict[str, Any] = {
@@ -201,6 +211,44 @@ class RoastSessionManager:
         self.ghost = None
         self._last_applied_stage_idx = -1
 
+    def _load_prefs(self) -> Dict[str, Any]:
+        try:
+            if self._prefs_path.exists():
+                return json.loads(self._prefs_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        return {}
+
+    def set_ntfy_topic(self, topic: str) -> None:
+        self.ntfy_topic = topic.strip().strip("/")
+        try:
+            self._prefs_path.write_text(
+                json.dumps({"ntfy_topic": self.ntfy_topic}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def send_push_notification(self, title: str, message: str, priority: str = "high") -> bool:
+        if not self.ntfy_topic:
+            return False
+        url = f"https://ntfy.sh/{self.ntfy_topic}"
+        req = urllib.request.Request(
+            url,
+            data=message.encode("utf-8"),
+            headers={
+                "Title": title.encode("utf-8").decode("latin-1", errors="ignore") or "Roaster Alert",
+                "Priority": priority,
+                "Tags": "coffee,fire",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5):
+                return True
+        except Exception:
+            return False
+
     def reset_roast(self) -> None:
         self.phase = "IDLE"
         self.elapsed_sec = 0.0
@@ -215,47 +263,77 @@ class RoastSessionManager:
         self._last_applied_stage_idx = -1
         self.preheat_ready = False
         self._last_preheat_ctrl = (-1, -1)
+        self._last_preheat_adj_wall = 0.0
+        self._notified_preheat = False
+        self._notified_near_drop = False
 
     def start_preheat(self, target_temp: Optional[float] = None) -> None:
         if target_temp is not None:
             self.preheat_target = max(60.0, min(230.0, float(target_temp)))
         self.phase = "PREHEAT"
         self.preheat_ready = False
+        self._notified_preheat = False
         self._last_preheat_ctrl = (-1, -1)
+        self._last_preheat_adj_wall = 0.0
         self.driver.set_drum(True)
         self.driver.set_cool(0)
-        # Immediately compute initial preheat output
-        self._apply_preheat_thermostat()
+        # Immediately compute and apply initial preheat heat + vent (verified with retries on HW)
+        self._apply_preheat_thermostat(force=True)
         self.telemetry = self.driver.read()
 
-    def _apply_preheat_thermostat(self) -> None:
-        """Automatically regulate heat during PREHEAT and stop heating at preheat_target."""
+    def _apply_preheat_thermostat(self, force: bool = False) -> None:
+        """
+        Smooth PD Preheat Glide Controller:
+        - Uses current BT + forward-projected momentum (RoR * 25s) so heater smoothly tapers down
+          as temperature approaches target and glides right onto preheat_target without overshoot.
+        - Stops heating (0%) immediately once bt >= target or momentum alone reaches target.
+        - If temperature is too high (> target + 3°C), opens vent gently (45%) to cool back down.
+        """
+        now = time.monotonic()
+        if not force and (now - self._last_preheat_adj_wall) < 2.5:
+            return
+
         bt = self.telemetry.bt
+        ror = max(0.0, self._current_ror)
         err = self.preheat_target - bt
 
         if bt >= self.preheat_target - 2.0:
             self.preheat_ready = True
+            if not self._notified_preheat:
+                self._notified_preheat = True
+                self.send_push_notification(
+                    "Preheat Ready",
+                    f"黑武士已預熱至 {bt:.1f}°C（目標 {self.preheat_target:.0f}°C），已停止加熱並穩溫中，可以入豆！",
+                )
 
-        # Smooth proportional-band preheat controller that halts heat at/above target
-        if err > 28.0:
-            heat, vent = 80, 20
-        elif err > 15.0:
-            heat, vent = 60, 20
-        elif err > 6.0:
-            heat, vent = 38, 20
-        elif err > 1.5:
-            heat, vent = 20, 20
-        elif err >= -2.5:
-            # Reached target: stop heating so temperature never keeps climbing!
+        if bt >= self.preheat_target + 3.0:
+            # Too hot: stop heating & vent gently to bring back down
+            heat, vent = 0, 45
+        elif bt >= self.preheat_target:
+            # At/slightly above target: stop heating immediately
             heat, vent = 0, 20
         else:
-            # Slightly above target: zero heat + moderate vent to settle back cleanly
-            heat, vent = 0, 45
+            # Predict temperature 25 seconds ahead so heater tapers smoothly and glides onto target
+            bt_pred = bt + ror * (25.0 / 60.0)
+            eff_err = self.preheat_target - bt_pred
+            vent = 20
+            if eff_err <= 0.0:
+                # Momentum alone will glide onto target; cut heat (or tiny 10% if stalled just below)
+                heat = 10 if (err > 2.5 and ror < 1.5) else 0
+            else:
+                # Smooth proportional glide rounded to 5% increments (max 85%, min 15%)
+                raw_h = int(round((eff_err * 2.8) / 5.0) * 5)
+                heat = max(15, min(85, raw_h))
 
-        if (heat, vent) != self._last_preheat_ctrl:
-            self.driver.set_heat(heat)
-            self.driver.set_vent(vent)
+        # Apply only when changed (or forced at preheat start)
+        cur_h, cur_v = self._last_preheat_ctrl
+        if force or heat != cur_h or vent != cur_v:
+            if force or heat != cur_h or self.telemetry.heat != heat:
+                self.driver.set_heat(heat)
+            if force or vent != cur_v or self.telemetry.vent != vent:
+                self.driver.set_vent(vent)
             self._last_preheat_ctrl = (heat, vent)
+            self._last_preheat_adj_wall = now
 
     def _apply_auto_schedule(self) -> None:
         """If Auto-Schedule is enabled during ROASTING, automatically apply preset heat/vent stages."""
@@ -464,6 +542,16 @@ class RoastSessionManager:
             drop_target = self.ghost.get("drop_temp")
             if self.phase == "ROASTING" and drop_target and self.telemetry.bt >= drop_target - 3.0:
                 near_drop_alert = True
+                if not self._notified_near_drop:
+                    self._notified_near_drop = True
+                    # Fire mobile push in background if configured
+                    asyncio.get_event_loop().run_in_executor(
+                        None,
+                        self.send_push_notification,
+                        "Drop Beans Soon!",
+                        f"黑武士豆溫已達 {self.telemetry.bt:.1f}°C，即將到達目標下豆溫 {drop_target}°C，請準備下豆冷卻！",
+                        "urgent",
+                    )
 
         return {
             "ror": self._current_ror,
@@ -490,6 +578,7 @@ class RoastSessionManager:
             "preheat_target": self.preheat_target,
             "preheat_ready": self.preheat_ready,
             "auto_schedule": self.auto_schedule,
+            "ntfy_topic": self.ntfy_topic,
             "telemetry": self.telemetry.to_dict(),
             "metrics": self._compute_metrics(),
             "events": self.events,

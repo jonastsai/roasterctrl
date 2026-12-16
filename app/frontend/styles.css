@@ -1054,6 +1054,11 @@ html, body {
   box-shadow: 0 8px 24px rgba(0,0,0,0.45);
 }
 
+/* ---- Mobile Sticky Bottom Navigation ---- */
+.mobile-bottom-nav {
+  display: none;
+}
+
 /* ---- Responsive (Tablet & Mobile) ---- */
 @media (max-width: 1024px) {
   .console-grid, .profiles-layout, .history-layout {
@@ -1064,12 +1069,66 @@ html, body {
   }
 }
 
-@media (max-width: 640px) {
-  .app-shell { padding: 8px 10px 28px; }
-  .topbar { flex-wrap: wrap; padding: 8px 10px; }
-  .main-nav { order: 3; width: 100%; justify-content: space-between; }
-  .nav-tab { flex: 1; text-align: center; padding: 7px 6px; font-size: 12px; }
+@media (max-width: 768px) {
+  .app-shell {
+    padding: 8px 10px calc(76px + env(safe-area-inset-bottom));
+  }
+  .topbar {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    top: 4px;
+  }
+  .brand-sub { display: none; }
+  .main-nav { display: none; }
+  .topbar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .hw-badge { font-size: 11px; padding: 4px 8px; }
+  .sim-switch-btn { font-size: 11px; padding: 4px 9px; }
   .kpi-value { font-size: 26px; }
-  .chart-wrap { height: 290px; }
+  .chart-wrap { height: 270px; }
   .safety-card { grid-template-columns: 1fr; }
+  .step-btn, .ev-btn { min-height: 44px; }
+  .slider::-webkit-slider-thumb { width: 28px; height: 28px; }
+
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    background: rgba(23, 26, 33, 0.96);
+    border-top: 1px solid var(--border);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    backdrop-filter: blur(10px);
+  }
+  .mb-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 4px 2px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .mb-tab span { font-size: 17px; line-height: 1; }
+  .mb-tab.active {
+    color: var(--amber);
+    background: var(--amber-dim);
+  }
+  .toast {
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    left: 12px;
+    right: 12px;
+    text-align: center;
+  }
 }
