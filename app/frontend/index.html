@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header & Navigation -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot" title="連線狀態"></span>
+        <div>
+          <div class="brand-title">黑武士烘豆控制台</div>
+          <div class="brand-sub">Skywalker V1 · Module B TC4</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" role="tablist">
+        <button class="nav-tab active" data-view="console" role="tab">🔥 即時控制</button>
+        <button class="nav-tab" data-view="profiles" role="tab">📚 烘豆曲線庫</button>
+        <button class="nav-tab" data-view="history" role="tab">🗂️ 烘焙紀錄</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="mini-live" id="mini-live" title="即時豆溫 / 時間">
+          <span class="mini-bt" id="mini-bt">--.-°C</span>
+          <span class="mini-sep">|</span>
+          <span class="mini-time" id="mini-time">00:00</span>
+        </div>
+        <div class="hw-badge" id="hw-status-badge">🔥 實機控制</div>
+        <button class="sim-switch-btn" id="btn-sim-toggle" data-sim="false" title="預設關閉（實機模式）；開啟可進入離線模擬">
+          <span class="sim-switch-dot"></span>
+          <span id="sim-toggle-label">模擬模式：關</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Error / Safety Alert Banner -->
+    <div id="alert-banner" class="alert-banner hidden">
+      <span id="alert-text"></span>
+      <button class="btn btn-outline btn-xs" id="btn-reconnect-hw">↻ 重新連線模組 B</button>
+    </div>
+
+    <!-- Preheat Ready / Near Drop Status Banner -->
+    <div id="status-banner" class="status-banner hidden"></div>
+
+    <!-- ==================== VIEW 1: LIVE CONSOLE ==================== -->
+    <main id="view-console" class="view active">
+      <!-- Simulator Helper Bar (visible only in Simulator mode) -->
+      <section id="sim-bar" class="sim-bar">
+        <div class="sim-bar-left">
+          <span class="badge badge-sim">🧪 模擬模式</span>
+          <span class="sim-desc">安全離線熱力模擬（不會對實體烘豆機送電）</span>
+        </div>
+        <div class="sim-bar-controls">
+          <span class="sim-label">模擬倍速：</span>
+          <div class="btn-group">
+            <button class="chip-btn speed-btn active" data-speed="1">1x</button>
+            <button class="chip-btn speed-btn" data-speed="3">3x</button>
+            <button class="chip-btn speed-btn" data-speed="5">5x</button>
+            <button class="chip-btn speed-btn" data-speed="10">10x</button>
+          </div>
+          <button class="btn btn-outline btn-sm" id="btn-fast-preheat">⚡ 快速預熱至入豆溫</button>
+        </div>
+      </section>
+
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <div class="kpi-card kpi-bt">
+          <div class="kpi-label">
+            <span>豆溫 BT</span>
+            <span class="kpi-sub" id="kpi-et">爐溫 --.-°C</span>
+          </div>
+          <div class="kpi-value" id="val-bt">--.-<span class="unit">°C</span></div>
+          <div class="kpi-foot" id="val-ghost-delta">尚未開始烘焙</div>
+        </div>
+
+        <div class="kpi-card kpi-ror">
+          <div class="kpi-label">
+            <span>升溫率 RoR</span>
+            <span class="kpi-sub">15s 滑動斜率</span>
+          </div>
+          <div class="kpi-value" id="val-ror">0.0<span class="unit">°C/m</span></div>
+          <div class="kpi-foot" id="val-ror-hint">目標：平滑穩定遞減</div>
+        </div>
+
+        <div class="kpi-card kpi-time">
+          <div class="kpi-label">
+            <span>烘焙時間</span>
+            <span class="phase-badge" id="val-phase">待機 IDLE</span>
+          </div>
+          <div class="kpi-value" id="val-time">00:00</div>
+          <div class="kpi-foot" id="val-tp">回溫點 TP：--</div>
+        </div>
+
+        <div class="kpi-card kpi-dtr">
+          <div class="kpi-label">
+            <span>發展率 DTR</span>
+            <span class="kpi-sub" id="val-dt-time">發展 00:00</span>
+          </div>
+          <div class="kpi-value" id="val-dtr">0.0<span class="unit">%</span></div>
+          <div class="phase-bar" title="脫水 / 梅納 / 發展比例">
+            <div class="pb-dry" id="pb-dry" style="width: 0%"></div>
+            <div class="pb-mai" id="pb-mai" style="width: 0%"></div>
+            <div class="pb-dev" id="pb-dev" style="width: 0%"></div>
+          </div>
+          <div class="phase-legend">
+            <span>脫水 <b id="pct-dry">0%</b></span>
+            <span>梅納 <b id="pct-mai">0%</b></span>
+            <span>發展 <b id="pct-dev">0%</b></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Ghost Reference, Weight & Auto-Schedule Bar -->
+      <section class="ghost-bar" id="ghost-bar">
+        <div class="ghost-info">
+          <span class="badge badge-ghost">套用曲線</span>
+          <strong id="ghost-name">未載入背景曲線</strong>
+          <span class="ghost-meta" id="ghost-meta"></span>
+        </div>
+        <div class="ghost-controls-inline">
+          <label class="inline-num" title="生豆重量會影響熱容量與升溫曲線，建議固定豆量並記錄">
+            <span>生豆重</span>
+            <input type="number" id="inp-green-weight" min="50" max="800" step="10" value="350" />
+            <span>g</span>
+          </label>
+          <label class="inline-num" title="預熱到達此溫度後將自動停止升溫並恆溫保持">
+            <span>預熱目標</span>
+            <input type="number" id="inp-preheat-target" min="60" max="230" step="1" value="200" />
+            <span>°C</span>
+          </label>
+          <button class="auto-pill on" id="btn-auto-schedule" data-on="true" title="開啟後烘焙過程將自動依曲線階段切換火力與排風；手動拉動滑桿時會自動暫停">
+            🤖 自動跟隨排程：開
+          </button>
+        </div>
+        <div class="ghost-advisor hidden" id="ghost-advisor">
+          <span class="advisor-stage" id="advisor-stage">目前階段</span>
+          <span class="advisor-text" id="advisor-text"></span>
+        </div>
+        <div class="ghost-actions">
+          <button class="btn btn-outline btn-xs" id="btn-choose-ghost">切換曲線</button>
+          <button class="btn btn-ghost btn-xs" id="btn-clear-ghost">清除</button>
+        </div>
+      </section>
+
+      <!-- Main Workspace Grid: Chart Left + Controls Right -->
+      <section class="console-grid">
+        <!-- Chart & Events Column -->
+        <div class="chart-col">
+          <div class="card chart-card">
+            <div class="card-header">
+              <div class="chart-title-row">
+                <h3>即時烘焙曲線</h3>
+                <div class="chart-legend">
+                  <span class="leg"><i class="dot dot-bt"></i>豆溫 BT</span>
+                  <span class="leg"><i class="dot dot-ror"></i>RoR</span>
+                  <span class="leg"><i class="dot dot-ghost"></i>參考曲線</span>
+                  <span class="leg"><i class="dot dot-heat"></i>火力</span>
+                  <span class="leg"><i class="dot dot-vent"></i>排風</span>
+                </div>
+              </div>
+              <div class="chart-hover-readout" id="chart-hover">將滑鼠移至曲線查看數值</div>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="roast-canvas"></canvas>
+            </div>
+          </div>
+
+          <!-- Workflow & Events Card -->
+          <div class="card events-card">
+            <div class="card-header">
+              <h3>烘焙流程與事件標記</h3>
+              <label class="inline-check">
+                <input type="checkbox" id="chk-auto-cool" checked />
+                <span>下豆時自動關火並全開冷卻/排風</span>
+              </label>
+            </div>
+            <div class="event-buttons">
+              <button class="ev-btn ev-preheat" id="btn-preheat">🔥 預熱</button>
+              <button class="ev-btn ev-charge" data-ev="CHARGE">⬇️ 入豆 Charge</button>
+              <button class="ev-btn" data-ev="DRY_END">🟡 轉黃 DE</button>
+              <button class="ev-btn ev-fc" data-ev="FC_START">💥 一爆開始 FCs</button>
+              <button class="ev-btn" data-ev="FC_END">✓ 一爆結束 FCe</button>
+              <button class="ev-btn" data-ev="SC_START">🔥 二爆 SCs</button>
+              <button class="ev-btn ev-drop" data-ev="DROP">❄️ 下豆冷卻 Drop</button>
+            </div>
+            <div class="event-chips" id="event-chips"></div>
+            <div class="session-footer">
+              <button class="btn btn-primary btn-sm" id="btn-open-save">💾 儲存這次烘焙紀錄</button>
+              <button class="btn btn-outline btn-sm" id="btn-reset">↺ 清空重置曲線</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hardware Controls Column -->
+        <div class="controls-col">
+          <!-- Heat Control -->
+          <div class="card ctrl-card ctrl-heat">
+            <div class="ctrl-head">
+              <div>
+                <div class="ctrl-title">🔥 火力 Heat <span class="cmd-tag">OT1</span></div>
+                <div class="ctrl-sub">碳纖維紅外線加熱輸出</div>
+              </div>
+              <div class="ctrl-val heat-text"><span id="lbl-heat">0</span>%</div>
+            </div>
+            <input type="range" id="rng-heat" min="0" max="100" step="1" value="0" class="slider slider-heat" />
+            <div class="ctrl-steppers">
+              <button class="step-btn" data-target="heat" data-delta="-10">-10</button>
+              <button class="step-btn" data-target="heat" data-delta="-5">-5</button>
+              <button class="step-btn" data-target="heat" data-delta="5">+5</button>
+              <button class="step-btn" data-target="heat" data-delta="10">+10</button>
+            </div>
+            <div class="ctrl-presets">
+              <button class="preset-btn" data-target="heat" data-val="0">0%</button>
+              <button class="preset-btn" data-target="heat" data-val="35">35%</button>
+              <button class="preset-btn" data-target="heat" data-val="50">50%</button>
+              <button class="preset-btn" data-target="heat" data-val="65">65%</button>
+              <button class="preset-btn" data-target="heat" data-val="80">80%</button>
+              <button class="preset-btn" data-target="heat" data-val="95">95%</button>
+            </div>
+          </div>
+
+          <!-- Vent Control -->
+          <div class="card ctrl-card ctrl-vent">
+            <div class="ctrl-head">
+              <div>
+                <div class="ctrl-title">💨 排風／風門 Vent <span class="cmd-tag">OT2</span></div>
+                <div class="ctrl-sub">熱風對流與排煙控制</div>
+              </div>
+              <div class="ctrl-val vent-text"><span id="lbl-vent">0</span>%</div>
+            </div>
+            <input type="range" id="rng-vent" min="0" max="100" step="1" value="0" class="slider slider-vent" />
+            <div class="ctrl-steppers">
+              <button class="step-btn" data-target="vent" data-delta="-10">-10</button>
+              <button class="step-btn" data-target="vent" data-delta="-5">-5</button>
+              <button class="step-btn" data-target="vent" data-delta="5">+5</button>
+              <button class="step-btn" data-target="vent" data-delta="10">+10</button>
+            </div>
+            <div class="ctrl-presets">
+              <button class="preset-btn" data-target="vent" data-val="0">0%</button>
+              <button class="preset-btn" data-target="vent" data-val="25">25%</button>
+              <button class="preset-btn" data-target="vent" data-val="40">40%</button>
+              <button class="preset-btn" data-target="vent" data-val="60">60%</button>
+              <button class="preset-btn" data-target="vent" data-val="80">80%</button>
+              <button class="preset-btn" data-target="vent" data-val="100">100%</button>
+            </div>
+          </div>
+
+          <!-- Auxiliary Switches: Drum, Filter, Cooling -->
+          <div class="card ctrl-card">
+            <div class="ctrl-title" style="margin-bottom: 10px;">⚙️ 機體開關與風扇控制</div>
+
+            <!-- Drum Toggle -->
+            <div class="aux-row">
+              <div class="aux-info">
+                <div class="aux-name">🔄 滾筒馬達 <span class="cmd-tag">DRUM</span></div>
+                <div class="aux-hint">轉速由機頂實體旋鈕調整</div>
+              </div>
+              <button class="toggle-btn" id="btn-drum" data-on="false">OFF</button>
+            </div>
+
+            <!-- Filter Fan -->
+            <div class="aux-row aux-slider-row">
+              <div class="aux-top">
+                <div class="aux-info">
+                  <div class="aux-name">🌫️ 過濾排煙扇 <span class="cmd-tag">FILTER</span></div>
+                  <div class="aux-hint">一爆後與深焙建議開啟</div>
+                </div>
+                <div class="aux-right">
+                  <span class="aux-pct" id="lbl-filter">0%</span>
+                  <button class="toggle-btn" id="btn-filter-toggle" data-on="false">OFF</button>
+                </div>
+              </div>
+              <input type="range" id="rng-filter" min="0" max="100" step="5" value="0" class="slider slider-aux" />
+            </div>
+
+            <!-- Cooling Fan -->
+            <div class="aux-row aux-slider-row">
+              <div class="aux-top">
+                <div class="aux-info">
+                  <div class="aux-name">❄️ 冷卻風扇 <span class="cmd-tag">COOL</span></div>
+                  <div class="aux-hint">下豆冷卻盤快速降溫</div>
+                </div>
+                <div class="aux-right">
+                  <span class="aux-pct" id="lbl-cool">0%</span>
+                  <button class="toggle-btn" id="btn-cool-toggle" data-on="false">OFF</button>
+                </div>
+              </div>
+              <input type="range" id="rng-cool" min="0" max="100" step="5" value="0" class="slider slider-cool" />
+            </div>
+          </div>
+
+          <!-- Safety Controls -->
+          <div class="card safety-card">
+            <button class="btn-estop" id="btn-estop">🚨 緊急停止 ESTOP<span>火力歸 0 ＋ 排風 100%</span></button>
+            <button class="btn-off" id="btn-off">⏻ 全機關閉 OFF<span>所有馬達與風扇歸 0</span></button>
+          </div>
+
+          <!-- Hardware Serial Command Log (visible in Hardware Mode for verifying switches) -->
+          <div class="card comm-card" id="comm-card">
+            <div class="ctrl-head" style="margin-bottom:6px;">
+              <div class="ctrl-title">📡 模組 B 指令紀錄 <span class="cmd-tag" id="comm-port-tag">/dev/ttyUSB0</span></div>
+              <span class="muted" style="font-size:11px;">驗證各開關實際送出的指令</span>
+            </div>
+            <div class="comm-log" id="comm-log">尚未送出控制指令</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== VIEW 2: PRESET PROFILES LIBRARY ==================== -->
+    <main id="view-profiles" class="view">
+      <section class="profiles-header card">
+        <div class="profiles-title-row">
+          <div>
+            <h2>📚 建議烘豆曲線庫</h2>
+            <p class="muted">針對黑武士（Skywalker V1）整理各經典產區與烘焙度曲線，點選即可檢視完整烘豆邏輯並套用為即時參考曲線。</p>
+          </div>
+        </div>
+
+        <!-- Roast Level Tabs -->
+        <div class="filter-tabs" id="roast-level-tabs">
+          <button class="filter-tab active" data-level="all">全部焙度</button>
+          <button class="filter-tab" data-level="light">淺焙</button>
+          <button class="filter-tab" data-level="light_medium">中淺焙</button>
+          <button class="filter-tab" data-level="medium">中焙</button>
+          <button class="filter-tab" data-level="medium_dark">中深焙</button>
+          <button class="filter-tab" data-level="dark">深焙</button>
+        </div>
+
+        <!-- Origin / Trait Filter Chips -->
+        <div class="filter-chips" id="trait-chips">
+          <button class="trait-chip active" data-trait="all">全部特性</button>
+          <button class="trait-chip" data-trait="肯亞">🇰🇪 肯亞</button>
+          <button class="trait-chip" data-trait="衣索比亞">🇪🇹 耶加雪菲 / 衣索比亞</button>
+          <button class="trait-chip" data-trait="中南美">🌎 中南美</button>
+          <button class="trait-chip" data-trait="亞洲">🇮🇩 亞洲 / 曼特寧</button>
+          <button class="trait-chip" data-trait="極硬豆 SHB">💎 高山極硬豆 SHB</button>
+          <button class="trait-chip" data-trait="水洗">💧 水洗</button>
+          <button class="trait-chip" data-trait="日曬">☀️ 日曬</button>
+        </div>
+      </section>
+
+      <section class="profiles-layout">
+        <!-- Profile List -->
+        <div class="profile-list" id="profile-list"></div>
+
+        <!-- Profile Detail & Roasting Logic -->
+        <div class="profile-detail card" id="profile-detail">
+          <div class="empty-state">請從左側選擇一條曲線檢視烘豆邏輯</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== VIEW 3: ROAST HISTORY ==================== -->
+    <main id="view-history" class="view">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>🗂️ 烘焙紀錄與曲線存檔</h2>
+            <p class="muted">所有儲存的烘焙紀錄皆保留在 RPI 資料庫中，可隨時回放、匯出 Artisan `.alog` 檔，或載入為背景參考曲線。</p>
+          </div>
+          <button class="btn btn-outline btn-sm" id="btn-refresh-history">↻ 重新整理</button>
+        </div>
+        <div class="history-layout">
+          <div id="history-list" class="history-list"></div>
+          <div id="history-detail" class="history-detail">
+            <div class="empty-state">點選左側任一筆烘焙紀錄以檢視曲線與筆記</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Save Roast Modal -->
+  <div id="modal-save" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-save"></div>
+    <div class="modal-box card">
+      <h3>💾 儲存烘焙紀錄</h3>
+      <form id="form-save-roast" class="form-grid">
+        <label>
+          <span>紀錄標題</span>
+          <input type="text" id="save-title" placeholder="例如：肯亞 AA 水洗 #01" required />
+        </label>
+        <div class="form-row-2">
+          <label>
+            <span>豆種／產區</span>
+            <input type="text" id="save-bean" placeholder="肯亞 AA SL28" />
+          </label>
+          <label>
+            <span>烘焙度</span>
+            <input type="text" id="save-level" placeholder="中焙" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            <span>生豆重量 (g)</span>
+            <input type="number" id="save-green-g" value="350" step="1" />
+          </label>
+          <label>
+            <span>熟豆重量 (g，可事後補填)</span>
+            <input type="number" id="save-roasted-g" value="0" step="1" />
+          </label>
+        </div>
+        <label>
+          <span>烘焙與杯測筆記</span>
+          <textarea id="save-notes" rows="3" placeholder="記錄一爆聲音、外觀均勻度、杯測風味與下次調整方向..."></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close="modal-save">取消</button>
+          <button type="submit" class="btn btn-primary">確認儲存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Switch Mode Confirmation Modal -->
+  <div id="modal-mode" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-mode"></div>
+    <div class="modal-box card">
+      <h3 id="modal-mode-title">切換控制模式</h3>
+      <p id="modal-mode-desc" class="muted" style="line-height:1.6;"></p>
+      <div id="modal-port-wrap" class="form-grid" style="margin-top:12px;">
+        <label>
+          <span>RPI 序列埠路徑</span>
+          <input type="text" id="input-serial-port" value="/dev/ttyUSB0" />
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close="modal-mode">取消</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-mode">確認切換</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

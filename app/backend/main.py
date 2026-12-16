@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .profiles import get_all_profiles, get_profile_by_id
+from .session import RoastSessionManager
+from .storage import RoastStorage
+
+APP_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = APP_DIR / "frontend"
+DATA_DIR = APP_DIR / "data"
+
+storage = RoastStorage(DATA_DIR / "roasts.db")
+manager = RoastSessionManager(
+    storage=storage,
+    serial_port=os.environ.get("ROASTER_SERIAL_PORT", "/dev/ttyUSB0"),
+    default_mode=os.environ.get("ROASTER_DEFAULT_MODE", "hardware"),
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await manager.start()
+    try:
+        yield
+    finally:
+        await manager.stop()
+
+
+app = FastAPI(
+    title="黑武士烘豆機控制系統 (Skywalker Roaster Console)",
+    version="1.1.0",
+    lifespan=lifespan,
+)
+
+
+# ---- Request Schemas ----
+class ControlCommand(BaseModel):
+    heat: Optional[int] = Field(None, ge=0, le=100)
+    vent: Optional[int] = Field(None, ge=0, le=100)
+    drum: Optional[bool] = None
+    filter_fan: Optional[int] = Field(None, ge=0, le=100)
+    cool: Optional[int] = Field(None, ge=0, le=100)
+    manual_override: bool = True
+
+
+class ModeSwitchRequest(BaseModel):
+    mode: str  # "simulator" | "hardware"
+    port: Optional[str] = None
+
+
+class PreheatRequest(BaseModel):
+    target_temp: Optional[float] = Field(None, ge=60.0, le=230.0)
+
+
+class SettingsRequest(BaseModel):
+    preheat_target: Optional[float] = Field(None, ge=60.0, le=230.0)
+    auto_schedule: Optional[bool] = None
+    green_weight_g: Optional[float] = Field(None, ge=50.0, le=1000.0)
+
+
+class SimConfigRequest(BaseModel):
+    sim_speed: Optional[float] = Field(None, ge=1.0, le=20.0)
+    fast_preheat_temp: Optional[float] = Field(None, ge=25.0, le=230.0)
+
+
+class EventRequest(BaseModel):
+    event: str
+    auto_cool_on_drop: bool = True
+
+
+class GhostRequest(BaseModel):
+    source: str  # "preset" | "history" | "clear"
+    id: Optional[str] = None
+
+
+class SaveRoastRequest(BaseModel):
+    title: Optional[str] = None
+    bean_name: Optional[str] = None
+    roast_level: Optional[str] = None
+    green_weight_g: Optional[float] = None
+    roasted_weight_g: Optional[float] = None
+    notes: Optional[str] = None
+
+
+# ---- REST API ----
+@app.get("/api/state")
+async def get_state() -> Dict[str, Any]:
+    return manager.get_snapshot(include_samples=True)
+
+
+@app.post("/api/control")
+async def set_control(cmd: ControlCommand) -> Dict[str, Any]:
+    try:
+        # If user manually changes heat/vent during ROASTING or PREHEAT, pause auto-control so we never fight them
+        if cmd.manual_override and (cmd.heat is not None or cmd.vent is not None):
+            if manager.phase == "ROASTING" and manager.auto_schedule:
+                manager.auto_schedule = False
+            elif manager.phase == "PREHEAT":
+                manager.phase = "IDLE"
+
+        if cmd.heat is not None:
+            manager.driver.set_heat(cmd.heat)
+        if cmd.vent is not None:
+            manager.driver.set_vent(cmd.vent)
+        if cmd.drum is not None:
+            manager.driver.set_drum(cmd.drum)
+        if cmd.filter_fan is not None:
+            manager.driver.set_filter(cmd.filter_fan)
+        if cmd.cool is not None:
+            manager.driver.set_cool(cmd.cool)
+        manager.telemetry = manager.driver.read()
+        await manager.broadcast(include_samples=False)
+        return manager.get_snapshot(include_samples=False)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/settings")
+async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
+    if req.preheat_target is not None:
+        manager.preheat_target = req.preheat_target
+        manager.preheat_ready = False
+    if req.auto_schedule is not None:
+        manager.auto_schedule = req.auto_schedule
+        if req.auto_schedule and manager.phase == "ROASTING":
+            manager._last_applied_stage_idx = -1
+            manager._apply_auto_schedule()
+    if req.green_weight_g is not None:
+        manager.batch_meta["green_weight_g"] = req.green_weight_g
+    await manager.broadcast(include_samples=False)
+    return manager.get_snapshot(include_samples=False)
+
+
+@app.post("/api/estop")
+async def emergency_stop() -> Dict[str, Any]:
+    manager.auto_schedule = False
+    if manager.phase == "PREHEAT":
+        manager.phase = "IDLE"
+    manager.driver.estop()
+    manager.telemetry = manager.driver.read()
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "state": manager.get_snapshot(include_samples=False)}
+
+
+@app.post("/api/power_off")
+async def power_off() -> Dict[str, Any]:
+    manager.auto_schedule = False
+    manager.driver.power_off()
+    manager.telemetry = manager.driver.read()
+    if manager.phase in ("PREHEAT", "COOLING"):
+        manager.phase = "IDLE"
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "state": manager.get_snapshot(include_samples=False)}
+
+
+@app.post("/api/preheat")
+async def start_preheat(req: Optional[PreheatRequest] = None) -> Dict[str, Any]:
+    target = req.target_temp if req else None
+    manager.start_preheat(target_temp=target)
+    await manager.broadcast(include_samples=False)
+    return manager.get_snapshot(include_samples=False)
+
+
+@app.post("/api/event")
+async def trigger_event(req: EventRequest) -> Dict[str, Any]:
+    try:
+        ev = manager.mark_event(req.event, auto_cool_on_drop=req.auto_cool_on_drop)
+        await manager.broadcast(include_samples=True)
+        return {"ok": True, "event": ev, "state": manager.get_snapshot(include_samples=True)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/reset")
+async def reset_session() -> Dict[str, Any]:
+    manager.reset_roast()
+    await manager.broadcast(include_samples=True)
+    return manager.get_snapshot(include_samples=True)
+
+
+@app.post("/api/mode")
+async def switch_mode(req: ModeSwitchRequest) -> Dict[str, Any]:
+    try:
+        snap = manager.switch_mode(req.mode, port=req.port)
+        await manager.broadcast(include_samples=True)
+        return snap
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/reconnect")
+async def reconnect_hw() -> Dict[str, Any]:
+    try:
+        snap = manager.reconnect_hardware()
+        await manager.broadcast(include_samples=True)
+        return snap
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sim")
+async def configure_simulator(req: SimConfigRequest) -> Dict[str, Any]:
+    if manager.driver.mode != "simulator":
+        raise HTTPException(status_code=400, detail="目前非模擬模式")
+    if req.sim_speed is not None:
+        manager.driver.set_sim_speed(req.sim_speed)
+    if req.fast_preheat_temp is not None:
+        manager.preheat_target = req.fast_preheat_temp
+        manager.driver.fast_preheat(req.fast_preheat_temp)
+        manager.phase = "PREHEAT"
+        manager.preheat_ready = True
+    manager.telemetry = manager.driver.read()
+    await manager.broadcast(include_samples=False)
+    return manager.get_snapshot(include_samples=False)
+
+
+# ---- Preset Profiles ----
+@app.get("/api/profiles")
+async def list_profiles() -> Dict[str, Any]:
+    return {"profiles": get_all_profiles()}
+
+
+@app.get("/api/profiles/{profile_id}")
+async def get_profile(profile_id: str) -> Dict[str, Any]:
+    p = get_profile_by_id(profile_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="找不到指定的曲線")
+    return p
+
+
+@app.post("/api/ghost")
+async def set_ghost(req: GhostRequest) -> Dict[str, Any]:
+    if req.source == "clear":
+        manager.clear_ghost()
+    elif req.source == "preset" and req.id:
+        g = manager.load_preset_ghost(req.id)
+        if not g:
+            raise HTTPException(status_code=404, detail="找不到預設曲線")
+    elif req.source == "history" and req.id:
+        g = manager.load_history_ghost(int(req.id))
+        if not g:
+            raise HTTPException(status_code=404, detail="找不到歷史紀錄")
+    else:
+        raise HTTPException(status_code=400, detail="無效的背景曲線參數")
+    await manager.broadcast(include_samples=False)
+    return manager.get_snapshot(include_samples=False)
+
+
+# ---- Roast History ----
+@app.get("/api/roasts")
+async def list_roasts() -> Dict[str, Any]:
+    return {"roasts": storage.list_roasts()}
+
+
+@app.post("/api/roasts/save")
+async def save_roast(req: SaveRoastRequest) -> Dict[str, Any]:
+    if not manager.samples:
+        raise HTTPException(status_code=400, detail="目前沒有可儲存的烘焙曲線資料")
+    roast_id = manager.save_current_roast(req.model_dump(exclude_none=True))
+    return {"ok": True, "id": roast_id}
+
+
+@app.get("/api/roasts/{roast_id}")
+async def get_roast(roast_id: int) -> Dict[str, Any]:
+    roast = storage.get_roast(roast_id)
+    if not roast:
+        raise HTTPException(status_code=404, detail="找不到該筆烘焙紀錄")
+    return roast
+
+
+@app.patch("/api/roasts/{roast_id}")
+async def update_roast(roast_id: int, req: SaveRoastRequest) -> Dict[str, Any]:
+    ok = storage.update_roast_meta(roast_id, req.model_dump(exclude_none=True))
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到該筆烘焙紀錄")
+    return {"ok": True}
+
+
+@app.delete("/api/roasts/{roast_id}")
+async def delete_roast(roast_id: int) -> Dict[str, Any]:
+    ok = storage.delete_roast(roast_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到該筆烘焙紀錄")
+    return {"ok": True}
+
+
+@app.get("/api/roasts/{roast_id}/export.alog")
+async def export_alog(roast_id: int) -> PlainTextResponse:
+    content = storage.export_artisan_alog(roast_id)
+    if content is None:
+        raise HTTPException(status_code=404, detail="找不到該筆烘焙紀錄")
+    return PlainTextResponse(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="roast_{roast_id}.alog"'},
+    )
+
+
+# ---- WebSocket Live Stream ----
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws.accept()
+    manager.clients.add(ws)
+    try:
+        await ws.send_json(manager.get_snapshot(include_samples=True))
+        while True:
+            _ = await ws.receive_text()
+    except WebSocketDisconnect:
+        manager.clients.discard(ws)
+    except Exception:
+        manager.clients.discard(ws)
+
+
+# ---- Static Frontend ----
+app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(str(FRONTEND_DIR / "index.html"))

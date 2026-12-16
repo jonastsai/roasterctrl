@@ -1,0 +1,32 @@
+# Local secrets / deployment credentials (NEVER commit)
+rpi.conf
+.env
+.env.*
+app/deploy_rpi.py
+
+# Hardware photos (excluded by user preference)
+pics/
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Runtime data & logs
+app/data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

@@ -1,0 +1,1250 @@
+/* 黑武士烘豆控制台 Frontend App (Zero-dependency Artisan Canvas + WebSocket) */
+
+const state = {
+  phase: "IDLE",
+  preheat_target: 200,
+  preheat_ready: false,
+  auto_schedule: true,
+  comm_log: [],
+  telemetry: {
+    connected: false,
+    mode: "hardware",
+    port: "/dev/ttyUSB0",
+    bt: 24.0,
+    et: 24.0,
+    heat: 0,
+    vent: 0,
+    drum: 0,
+    filter_fan: 0,
+    cool: 0,
+    sim_speed: 1.0,
+    last_error: "",
+  },
+  metrics: {
+    ror: 0,
+    elapsed_sec: 0,
+    dev_time_sec: 0,
+    dtr_pct: 0,
+    drying_pct: 0,
+    maillard_pct: 0,
+    ghost_target_bt: null,
+    ghost_delta_bt: null,
+    active_stage: null,
+    near_drop_alert: false,
+  },
+  events: {},
+  batch_meta: {},
+  ghost: null,
+  samples: [],
+  profiles: [],
+  selectedProfileId: "kenya-aa-shb-medium",
+  filterLevel: "all",
+  filterTrait: "all",
+  history: [],
+  selectedHistoryId: null,
+  hoverX: null,
+};
+
+let ws = null;
+let draggingSlider = null;
+
+// ---- Helpers ----
+const $ = (id) => document.getElementById(id);
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function fmtDate(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function renderBoldText(text) {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+}
+
+async function api(url, method = "GET", body = null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `請求失敗 (${res.status})`);
+  }
+  return data;
+}
+
+// ---- WebSocket Connection ----
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.onopen = () => {
+    $("conn-dot").classList.add("online");
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      applyServerState(msg);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  ws.onclose = () => {
+    $("conn-dot").classList.remove("online");
+    setTimeout(connectWS, 1500);
+  };
+}
+
+function applyServerState(msg) {
+  if (!msg) return;
+  state.phase = msg.phase ?? state.phase;
+  if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
+  if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
+  if ("auto_schedule" in msg) state.auto_schedule = msg.auto_schedule;
+  if (Array.isArray(msg.comm_log)) state.comm_log = msg.comm_log;
+  if (msg.telemetry) state.telemetry = msg.telemetry;
+  if (msg.metrics) state.metrics = msg.metrics;
+  if (msg.events) state.events = msg.events;
+  if (msg.batch_meta) state.batch_meta = msg.batch_meta;
+  if ("ghost" in msg) state.ghost = msg.ghost;
+
+  if (Array.isArray(msg.samples)) {
+    state.samples = msg.samples;
+  } else if (msg.latest_sample) {
+    const s = msg.latest_sample;
+    const last = state.samples[state.samples.length - 1];
+    if (!last || s.t > last.t) {
+      state.samples.push(s);
+    } else if (s.t === last.t) {
+      state.samples[state.samples.length - 1] = s;
+    }
+  }
+
+  renderLiveUI();
+  drawRoastChart($("roast-canvas"), {
+    samples: state.samples,
+    ghost: state.ghost,
+    events: state.events,
+    hoverX: state.hoverX,
+    interactive: true,
+  });
+}
+
+// ---- Render Live Console ----
+function renderLiveUI() {
+  const t = state.telemetry;
+  const m = state.metrics;
+
+  // Header indicators & Simulator Toggle (Default OFF = Real Hardware)
+  const isSim = t.mode === "simulator";
+  const dot = $("conn-dot");
+  dot.classList.toggle("online", !!t.connected);
+  dot.classList.toggle("hw", !isSim && !!t.connected);
+
+  const hwBadge = $("hw-status-badge");
+  if (isSim) {
+    hwBadge.className = "hw-badge sim";
+    hwBadge.textContent = "🧪 模擬運行中";
+  } else if (t.connected) {
+    hwBadge.className = "hw-badge";
+    hwBadge.textContent = `🔥 實機已連線 (${t.port})`;
+  } else {
+    hwBadge.className = "hw-badge offline";
+    hwBadge.textContent = `⚠️ 實機未連線 (${t.port})`;
+  }
+
+  const simToggle = $("btn-sim-toggle");
+  simToggle.dataset.sim = isSim ? "true" : "false";
+  $("sim-toggle-label").textContent = isSim ? "模擬模式：開" : "模擬模式：關";
+
+  $("sim-bar").classList.toggle("hidden", !isSim);
+  $("comm-card").classList.toggle("hidden", isSim);
+  $("comm-port-tag").textContent = t.port || "/dev/ttyUSB0";
+
+  // Speed buttons
+  document.querySelectorAll(".speed-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.speed) === Math.round(t.sim_speed || 1));
+  });
+
+  // Error banner
+  const banner = $("alert-banner");
+  if (t.last_error) {
+    $("alert-text").textContent = `⚠️ ${t.last_error}`;
+    $("btn-reconnect-hw").classList.toggle("hidden", isSim);
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  // Preheat Ready / Near Drop Banner
+  const stBanner = $("status-banner");
+  if (state.phase === "PREHEAT" && state.preheat_ready) {
+    stBanner.className = "status-banner";
+    stBanner.textContent = `✅ 預熱已達目標 ${state.preheat_target}°C（已自動停止升溫並恆溫保持中）— 請倒入生豆並按下「⬇️ 入豆 Charge」`;
+  } else if (state.phase === "PREHEAT") {
+    stBanner.className = "status-banner warn";
+    stBanner.textContent = `🔥 自動預熱控溫中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（到達後將自動降火停溫，不會繼續往上飆）`;
+  } else if (m.near_drop_alert) {
+    stBanner.className = "status-banner warn";
+    stBanner.textContent = `🔔 接近曲線目標下豆溫（${state.ghost.drop_temp}°C）！請留意一爆聲與豆色，準備按「❄️ 下豆冷卻 Drop」`;
+  } else {
+    stBanner.className = "status-banner hidden";
+  }
+
+  // Mini live readout
+  $("mini-bt").textContent = `${t.bt.toFixed(1)}°C`;
+  $("mini-time").textContent = fmtTime(m.elapsed_sec);
+
+  // KPI cards
+  $("val-bt").innerHTML = `${t.bt.toFixed(1)}<span class="unit">°C</span>`;
+  $("kpi-et").textContent = isSim ? `滾筒 ${t.et.toFixed(1)}°C` : `探針1 ${t.et.toFixed(1)}°C`;
+
+  if (m.ghost_target_bt !== null && state.phase === "ROASTING") {
+    const sign = m.ghost_delta_bt >= 0 ? "+" : "";
+    $("val-ghost-delta").textContent = `參考 ${m.ghost_target_bt.toFixed(1)}°C (${sign}${m.ghost_delta_bt.toFixed(1)}°C)`;
+  } else if (state.ghost) {
+    $("val-ghost-delta").textContent = `目標入豆 ${state.ghost.charge_temp}°C → 下豆 ${state.ghost.drop_temp}°C`;
+  } else {
+    $("val-ghost-delta").textContent = "未載入參考曲線";
+  }
+
+  $("val-ror").innerHTML = `${m.ror.toFixed(1)}<span class="unit">°C/m</span>`;
+  $("val-time").textContent = fmtTime(m.elapsed_sec);
+
+  const phaseMap = {
+    IDLE: ["待機 IDLE", ""],
+    PREHEAT: ["預熱中 PREHEAT", "preheat"],
+    ROASTING: ["烘焙中 ROASTING", "roasting"],
+    COOLING: ["冷卻中 COOLING", "cooling"],
+    FINISHED: ["已完成 FINISHED", ""],
+  };
+  const [pLabel, pCls] = phaseMap[state.phase] || [state.phase, ""];
+  const pEl = $("val-phase");
+  pEl.textContent = pLabel;
+  pEl.className = `phase-badge ${pCls}`;
+
+  const tp = state.events.TP;
+  $("val-tp").textContent = tp ? `回溫點 TP：${fmtTime(tp.t)} @ ${tp.bt}°C` : "回溫點 TP：自動偵測中";
+
+  $("val-dtr").innerHTML = `${m.dtr_pct.toFixed(1)}<span class="unit">%</span>`;
+  $("val-dt-time").textContent = `發展 ${fmtTime(m.dev_time_sec)}`;
+  $("pb-dry").style.width = `${m.drying_pct}%`;
+  $("pb-mai").style.width = `${m.maillard_pct}%`;
+  $("pb-dev").style.width = `${m.dtr_pct}%`;
+  $("pct-dry").textContent = `${m.drying_pct.toFixed(0)}%`;
+  $("pct-mai").textContent = `${m.maillard_pct.toFixed(0)}%`;
+  $("pct-dev").textContent = `${m.dtr_pct.toFixed(0)}%`;
+
+  // Sync weight & preheat inputs when not actively focused
+  const wInp = $("inp-green-weight");
+  if (document.activeElement !== wInp && state.batch_meta?.green_weight_g) {
+    wInp.value = state.batch_meta.green_weight_g;
+  }
+  const pInp = $("inp-preheat-target");
+  if (document.activeElement !== pInp && state.preheat_target) {
+    pInp.value = Math.round(state.preheat_target);
+  }
+
+  // Auto-schedule toggle pill
+  const autoBtn = $("btn-auto-schedule");
+  autoBtn.dataset.on = state.auto_schedule ? "true" : "false";
+  autoBtn.classList.toggle("on", !!state.auto_schedule);
+  autoBtn.textContent = state.auto_schedule ? "🤖 自動跟隨排程：開" : "✋ 手動控制（排程已暫停）";
+
+  // Ghost bar & live stage info
+  if (state.ghost) {
+    $("ghost-name").textContent = state.ghost.name;
+    $("ghost-meta").textContent = `入豆 ${state.ghost.charge_temp}°C · 下豆 ${state.ghost.drop_temp}°C · DTR ${state.ghost.dtr_target}`;
+    $("btn-clear-ghost").classList.remove("hidden");
+    const st = m.active_stage;
+    if (st && state.phase === "ROASTING") {
+      $("ghost-advisor").classList.remove("hidden");
+      $("advisor-stage").textContent = `${state.auto_schedule ? "🤖 自動執行" : "📋 曲線參考"} · ${st.name} (${fmtTime(st.start_sec)}–${fmtTime(st.end_sec)})`;
+      $("advisor-text").textContent = `火力 ${st.heat}% / 排風 ${st.vent}% — ${st.note}`;
+    } else {
+      $("ghost-advisor").classList.add("hidden");
+    }
+  } else {
+    $("ghost-name").textContent = "未載入背景曲線";
+    $("ghost-meta").textContent = "可至「烘豆曲線庫」選擇建議曲線作為背景參考";
+    $("ghost-advisor").classList.add("hidden");
+    $("btn-clear-ghost").classList.add("hidden");
+  }
+
+  // Hardware TX/RX log
+  if (!isSim) {
+    const logEl = $("comm-log");
+    if (state.comm_log.length) {
+      logEl.innerHTML = state.comm_log
+        .slice()
+        .reverse()
+        .map((item) => {
+          const cls = item.dir === "TX" ? "comm-tx" : item.dir === "ERR" ? "comm-err" : "comm-rx";
+          return `<div class="comm-line"><span>${escapeHtml(item.ts)}</span><span class="${cls}">[${escapeHtml(item.dir)}]</span><span>${escapeHtml(item.text)}</span></div>`;
+        })
+        .join("");
+    }
+  }
+
+  // Controls sync (avoid jumping while user drags slider)
+  if (draggingSlider !== "heat") {
+    $("rng-heat").value = t.heat;
+    $("lbl-heat").textContent = t.heat;
+  }
+  if (draggingSlider !== "vent") {
+    $("rng-vent").value = t.vent;
+    $("lbl-vent").textContent = t.vent;
+  }
+  if (draggingSlider !== "filter") {
+    $("rng-filter").value = t.filter_fan;
+    $("lbl-filter").textContent = `${t.filter_fan}%`;
+  }
+  if (draggingSlider !== "cool") {
+    $("rng-cool").value = t.cool;
+    $("lbl-cool").textContent = `${t.cool}%`;
+  }
+
+  setToggleBtn($("btn-drum"), t.drum > 0);
+  setToggleBtn($("btn-filter-toggle"), t.filter_fan > 0);
+  setToggleBtn($("btn-cool-toggle"), t.cool > 0);
+
+  // Event buttons & chips
+  document.querySelectorAll(".ev-btn[data-ev]").forEach((btn) => {
+    btn.classList.toggle("marked", Boolean(state.events[btn.dataset.ev]));
+  });
+
+  const order = ["CHARGE", "TP", "DRY_END", "FC_START", "FC_END", "SC_START", "DROP"];
+  const chipsHtml = order
+    .filter((k) => state.events[k])
+    .map((k) => {
+      const e = state.events[k];
+      return `<span class="ev-chip">${escapeHtml(e.label)} <b>${fmtTime(e.t)}</b> (${e.bt}°C)</span>`;
+    })
+    .join("");
+  $("event-chips").innerHTML = chipsHtml || '<span class="muted" style="font-size:12px;">尚未標記烘焙事件（按下「入豆 Charge」即開始計時記錄）</span>';
+}
+
+function setToggleBtn(btn, isOn) {
+  btn.dataset.on = isOn ? "true" : "false";
+  btn.textContent = isOn ? "ON" : "OFF";
+}
+
+// ---- Artisan-Style High-DPI Canvas Chart ----
+function drawRoastChart(canvas, opts) {
+  if (!canvas) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.floor(rect.width);
+  const h = Math.floor(rect.height);
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Clear background
+  ctx.fillStyle = "#0c0e12";
+  ctx.fillRect(0, 0, w, h);
+
+  const pad = { left: 46, right: 42, top: 18, bottom: 28 };
+  const plotW = w - pad.left - pad.right;
+  const plotH = h - pad.top - pad.bottom;
+
+  const samples = opts.samples || [];
+  const ghostCurve = opts.ghost?.curve || [];
+  const events = opts.events || {};
+
+  // X range: at least 12 min (720s), expands if longer
+  const maxSampleT = samples.length ? samples[samples.length - 1].t : 0;
+  const maxGhostT = ghostCurve.length ? ghostCurve[ghostCurve.length - 1].t : 0;
+  const maxT = Math.max(720, Math.ceil(Math.max(maxSampleT, maxGhostT) / 60) * 60 + 60);
+
+  const minBT = 40;
+  const maxBT = 250;
+  const maxRoR = 25;
+
+  const xOf = (t) => pad.left + (t / maxT) * plotW;
+  const yBT = (bt) => pad.top + plotH - ((bt - minBT) / (maxBT - minBT)) * plotH;
+  const yRoR = (ror) => pad.top + plotH - (Math.max(0, Math.min(maxRoR, ror)) / maxRoR) * plotH;
+  const yPct = (pct) => pad.top + plotH - (Math.max(0, Math.min(100, pct)) / 100) * (plotH * 0.28);
+
+  // Grid lines (Horizontal BT every 25°C)
+  ctx.strokeStyle = "#1c212c";
+  ctx.lineWidth = 1;
+  ctx.font = "11px JetBrains Mono, monospace";
+
+  for (let bt = 50; bt <= 250; bt += 25) {
+    const y = Math.round(yBT(bt)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+
+    ctx.fillStyle = "#8892a6";
+    ctx.textAlign = "right";
+    ctx.fillText(`${bt}°`, pad.left - 6, y + 3);
+  }
+
+  // Right Y-axis labels (RoR 0..25)
+  for (let r = 0; r <= 25; r += 5) {
+    const y = yRoR(r);
+    ctx.fillStyle = "#34d399";
+    ctx.textAlign = "left";
+    ctx.fillText(`${r}`, pad.left + plotW + 6, y + 3);
+  }
+
+  // Vertical time grid every 60s
+  const stepSec = maxT > 900 ? 120 : 60;
+  for (let t = 0; t <= maxT; t += stepSec) {
+    const x = Math.round(xOf(t)) + 0.5;
+    ctx.strokeStyle = "#181c25";
+    ctx.beginPath();
+    ctx.moveTo(x, pad.top);
+    ctx.lineTo(x, pad.top + plotH);
+    ctx.stroke();
+
+    ctx.fillStyle = "#8892a6";
+    ctx.textAlign = "center";
+    ctx.fillText(`${Math.floor(t / 60)}:00`, x, pad.top + plotH + 17);
+  }
+
+  // 150°C Yellowing & 196°C First Crack subtle guide bands
+  ctx.save();
+  ctx.setLineDash([3, 4]);
+  ctx.strokeStyle = "rgba(234, 179, 8, 0.25)";
+  ctx.beginPath();
+  ctx.moveTo(pad.left, yBT(150));
+  ctx.lineTo(pad.left + plotW, yBT(150));
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(244, 63, 94, 0.28)";
+  ctx.beginPath();
+  ctx.moveTo(pad.left, yBT(197));
+  ctx.lineTo(pad.left + plotW, yBT(197));
+  ctx.stroke();
+  ctx.restore();
+
+  // ---- Ghost Reference Curve ----
+  if (ghostCurve.length > 1) {
+    // Ghost heat/vent subtle step in preview mode
+    if (opts.showGhostHV) {
+      ctx.save();
+      ctx.fillStyle = "rgba(249, 115, 22, 0.14)";
+      ctx.beginPath();
+      ctx.moveTo(xOf(ghostCurve[0].t), pad.top + plotH);
+      ghostCurve.forEach((p) => ctx.lineTo(xOf(p.t), yPct(p.heat || 0)));
+      ctx.lineTo(xOf(ghostCurve[ghostCurve.length - 1].t), pad.top + plotH);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ghostCurve.forEach((p, i) => {
+        const x = xOf(p.t), y = yPct(p.vent || 0);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Ghost BT dashed line
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = opts.showGhostHV ? "#f59e0b" : "rgba(148, 163, 184, 0.65)";
+    ctx.lineWidth = opts.showGhostHV ? 2.4 : 1.8;
+    ctx.beginPath();
+    ghostCurve.forEach((p, i) => {
+      const x = xOf(p.t), y = yBT(p.bt);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // Ghost RoR dotted line
+    ctx.setLineDash([2, 4]);
+    ctx.strokeStyle = opts.showGhostHV ? "rgba(52, 211, 153, 0.75)" : "rgba(52, 211, 153, 0.32)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    let started = false;
+    ghostCurve.forEach((p) => {
+      if (p.t < 75) return;
+      const x = xOf(p.t), y = yRoR(p.ror || 0);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ---- Live Samples ----
+  if (samples.length > 0) {
+    // Heat area band
+    ctx.save();
+    ctx.fillStyle = "rgba(249, 115, 22, 0.16)";
+    ctx.beginPath();
+    ctx.moveTo(xOf(samples[0].t), pad.top + plotH);
+    samples.forEach((p) => ctx.lineTo(xOf(p.t), yPct(p.heat)));
+    ctx.lineTo(xOf(samples[samples.length - 1].t), pad.top + plotH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Heat top line
+    ctx.strokeStyle = "rgba(249, 115, 22, 0.75)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    samples.forEach((p, i) => {
+      const x = xOf(p.t), y = yPct(p.heat);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // Vent line
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    samples.forEach((p, i) => {
+      const x = xOf(p.t), y = yPct(p.vent);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // RoR line (start showing cleanly after TP / 45s)
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    let rorStarted = false;
+    samples.forEach((p) => {
+      if (p.t < 45 || p.ror <= 0) return;
+      const x = xOf(p.t), y = yRoR(p.ror);
+      if (!rorStarted) { ctx.moveTo(x, y); rorStarted = true; } else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // BT main curve
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    samples.forEach((p, i) => {
+      const x = xOf(p.t), y = yBT(p.bt);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // Live head dot
+    const last = samples[samples.length - 1];
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath();
+    ctx.arc(xOf(last.t), yBT(last.bt), 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---- Event Markers ----
+  const evColors = {
+    CHARGE: "#f59e0b",
+    TP: "#38bdf8",
+    DRY_END: "#eab308",
+    FC_START: "#f43f5e",
+    FC_END: "#fb7185",
+    SC_START: "#ef4444",
+    DROP: "#34d399",
+  };
+  Object.entries(events).forEach(([key, ev]) => {
+    const x = xOf(ev.t);
+    const y = yBT(ev.bt);
+    const col = evColors[key] || "#e2e8f0";
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, pad.top);
+    ctx.lineTo(x, pad.top + plotH);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const shortLabel = key === "CHARGE" ? "入豆" :
+      key === "TP" ? "TP" :
+      key === "DRY_END" ? "轉黃" :
+      key === "FC_START" ? "一爆" :
+      key === "FC_END" ? "一爆畢" :
+      key === "SC_START" ? "二爆" : "下豆";
+    ctx.font = "bold 10px Noto Sans TC, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`${shortLabel} ${ev.bt}°`, x, Math.max(pad.top + 11, y - 9));
+    ctx.restore();
+  });
+
+  // ---- Hover Crosshair ----
+  if (opts.interactive && opts.hoverX !== null && opts.hoverX >= pad.left && opts.hoverX <= pad.left + plotW) {
+    const tHover = ((opts.hoverX - pad.left) / plotW) * maxT;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(opts.hoverX, pad.top);
+    ctx.lineTo(opts.hoverX, pad.top + plotH);
+    ctx.stroke();
+    ctx.restore();
+
+    const nearest = (arr) => {
+      if (!arr.length) return null;
+      let best = arr[0], bd = Infinity;
+      for (const p of arr) {
+        const d = Math.abs(p.t - tHover);
+        if (d < bd) { bd = d; best = p; }
+      }
+      return bd <= 20 ? best : null;
+    };
+    const sp = nearest(samples);
+    const gp = nearest(ghostCurve);
+    const parts = [`時間 ${fmtTime(tHover)}`];
+    if (sp) parts.push(`BT ${sp.bt}°C`, `RoR ${sp.ror}`, `火力 ${sp.heat}%`, `排風 ${sp.vent}%`);
+    if (gp) parts.push(`參考 ${gp.bt}°C`);
+    $("chart-hover").textContent = parts.join(" · ");
+  }
+}
+
+// ---- Profiles Library UI ----
+async function loadProfiles() {
+  const data = await api("/api/profiles");
+  state.profiles = data.profiles || [];
+  renderProfileList();
+  renderProfileDetail();
+}
+
+function getFilteredProfiles() {
+  return state.profiles.filter((p) => {
+    const levelOk = state.filterLevel === "all" || p.roast_level === state.filterLevel;
+    const traitOk =
+      state.filterTrait === "all" ||
+      (p.tags || []).includes(state.filterTrait) ||
+      p.origin.includes(state.filterTrait) ||
+      p.region_group === state.filterTrait;
+    return levelOk && traitOk;
+  });
+}
+
+function renderProfileList() {
+  const list = getFilteredProfiles();
+  const container = $("profile-list");
+  if (!list.length) {
+    container.innerHTML = '<div class="card empty-state">此篩選條件下沒有符合的曲線，請切換其他分頁或特性。</div>';
+    return;
+  }
+  if (!list.some((p) => p.id === state.selectedProfileId)) {
+    state.selectedProfileId = list[0].id;
+  }
+
+  container.innerHTML = list
+    .map((p) => {
+      const sel = p.id === state.selectedProfileId ? "selected" : "";
+      const feat = p.featured ? '<span class="badge badge-featured">⭐ 推薦</span>' : "";
+      return `
+        <div class="profile-item ${sel}" data-id="${p.id}">
+          <div class="pi-top">
+            <div class="pi-name">${escapeHtml(p.name)}</div>
+            ${feat}
+          </div>
+          <div class="pi-sub">${escapeHtml(p.subtitle)}</div>
+          <div class="pi-tags">
+            <span class="tag tag-roast tag-${p.roast_level}">${escapeHtml(p.roast_level_label)}</span>
+            <span class="tag">${escapeHtml(p.origin)}</span>
+            <span class="tag">${escapeHtml(p.process)}</span>
+          </div>
+          <div class="pi-stats">
+            <span>入豆 ${p.charge_temp}°C</span>
+            <span>一爆 ${p.fc_start_target.bt}°C</span>
+            <span>下豆 ${p.drop_temp}°C</span>
+            <span>總時 ${fmtTime(p.total_time_sec)}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  container.querySelectorAll(".profile-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.selectedProfileId = el.dataset.id;
+      renderProfileList();
+      renderProfileDetail();
+    });
+  });
+}
+
+function renderProfileDetail() {
+  const p = state.profiles.find((x) => x.id === state.selectedProfileId);
+  const box = $("profile-detail");
+  if (!p) {
+    box.innerHTML = '<div class="empty-state">請選擇一條曲線</div>';
+    return;
+  }
+
+  const isLoaded = state.ghost && state.ghost.id === p.id;
+  box.innerHTML = `
+    <div class="pd-header">
+      <div>
+        <h3>${escapeHtml(p.name)}</h3>
+        <div class="muted">${escapeHtml(p.bean_type)} · ${escapeHtml(p.density)} · ${escapeHtml(p.process)}</div>
+      </div>
+      <button class="btn btn-amber" id="btn-load-profile-ghost">
+        ${isLoaded ? "✓ 已載入為背景曲線（前往控制台）" : "📌 套用為背景參考曲線"}
+      </button>
+    </div>
+
+    <div class="pd-preview-wrap">
+      <canvas id="profile-preview-canvas"></canvas>
+    </div>
+
+    <div class="spec-grid">
+      <div class="spec-box"><div class="spec-k">建議豆量 (黑武士)</div><div class="spec-v">${p.batch_size_g} g</div></div>
+      <div class="spec-box"><div class="spec-k">入豆溫 Charge</div><div class="spec-v">${p.charge_temp} °C</div></div>
+      <div class="spec-box"><div class="spec-k">預估轉黃 DE</div><div class="spec-v">${fmtTime(p.dry_end_target.t)} @ ${p.dry_end_target.bt}°C</div></div>
+      <div class="spec-box"><div class="spec-k">預估一爆 FCs</div><div class="spec-v">${fmtTime(p.fc_start_target.t)} @ ${p.fc_start_target.bt}°C</div></div>
+      <div class="spec-box"><div class="spec-k">目標發展率 DTR</div><div class="spec-v">${escapeHtml(p.dtr_target)}</div></div>
+      <div class="spec-box"><div class="spec-k">目標下豆溫 / 總時</div><div class="spec-v">${p.drop_temp}°C / ${fmtTime(p.total_time_sec)}</div></div>
+    </div>
+
+    <div class="detail-section">
+      <h4>🧠 烘豆邏輯與手法解析</h4>
+      <div class="logic-text">${renderBoldText(p.roasting_logic)}</div>
+    </div>
+
+    <div class="detail-section">
+      <h4>🎛️ 分段火力與排風參考表</h4>
+      <table class="stage-table">
+        <thead>
+          <tr><th>階段</th><th>時間區間</th><th>火力 OT1</th><th>排風 OT2</th><th>操作重點</th></tr>
+        </thead>
+        <tbody>
+          ${p.stages
+            .map(
+              (st) => `
+              <tr>
+                <td><strong>${escapeHtml(st.name)}</strong></td>
+                <td class="mono">${fmtTime(st.start_sec)} – ${fmtTime(st.end_sec)}</td>
+                <td class="mono heat-text">${st.heat}%</td>
+                <td class="mono vent-text">${st.vent}%</td>
+                <td>${escapeHtml(st.note)}</td>
+              </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="form-row-2">
+      <div class="detail-section">
+        <h4>☕ 預期風味表現</h4>
+        <ul class="flavor-list">
+          ${p.flavor_notes.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}
+        </ul>
+      </div>
+      <div class="detail-section">
+        <h4>💡 黑武士實戰小叮嚀</h4>
+        <ul class="tips-list">
+          ${p.skywalker_tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}
+        </ul>
+      </div>
+    </div>
+  `;
+
+  // Draw mini preview chart
+  requestAnimationFrame(() => {
+    const mockEvents = {
+      CHARGE: { t: 0, bt: p.charge_temp },
+      TP: p.tp_target,
+      DRY_END: p.dry_end_target,
+      FC_START: p.fc_start_target,
+      DROP: { t: p.total_time_sec, bt: p.drop_temp },
+    };
+    drawRoastChart($("profile-preview-canvas"), {
+      samples: [],
+      ghost: { curve: p.curve },
+      events: mockEvents,
+      showGhostHV: true,
+      interactive: false,
+    });
+  });
+
+  $("btn-load-profile-ghost").addEventListener("click", async () => {
+    try {
+      await api("/api/ghost", "POST", { source: "preset", id: p.id });
+      showToast(`已載入背景曲線：${p.name}`);
+      switchView("console");
+    } catch (e) {
+      showToast(e.message);
+    }
+  });
+}
+
+// ---- History UI ----
+async function loadHistory() {
+  const data = await api("/api/roasts");
+  state.history = data.roasts || [];
+  renderHistoryList();
+}
+
+function renderHistoryList() {
+  const listEl = $("history-list");
+  if (!state.history.length) {
+    listEl.innerHTML = '<div class="empty-state">尚未有儲存的烘焙紀錄。完成模擬或實機烘焙後，按「💾 儲存這次烘焙紀錄」即可建檔。</div>';
+    $("history-detail").innerHTML = '<div class="empty-state">暫無紀錄</div>';
+    return;
+  }
+  listEl.innerHTML = state.history
+    .map((r) => {
+      const loss =
+        r.green_weight_g > 0 && r.roasted_weight_g > 0
+          ? `失重 ${(((r.green_weight_g - r.roasted_weight_g) / r.green_weight_g) * 100).toFixed(1)}%`
+          : "";
+      return `
+        <div class="history-item ${r.id === state.selectedHistoryId ? "selected" : ""}" data-id="${r.id}">
+          <div class="pi-top">
+            <strong>${escapeHtml(r.title)}</strong>
+            <span class="badge ${r.mode === "simulator" ? "badge-sim" : "badge-featured"}">${r.mode === "simulator" ? "SIM" : "實機"}</span>
+          </div>
+          <div class="muted" style="font-size:11px;margin:3px 0 6px;">${fmtDate(r.created_at)} · ${escapeHtml(r.bean_name)} (${escapeHtml(r.roast_level)})</div>
+          <div class="pi-stats">
+            <span>時長 ${fmtTime(r.duration_sec)}</span>
+            <span>入 ${r.charge_temp}° → 下 ${r.drop_temp}°</span>
+            <span>DTR ${Number(r.dtr_pct || 0).toFixed(1)}%</span>
+            ${loss ? `<span>${loss}</span>` : ""}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".history-item").forEach((el) => {
+    el.addEventListener("click", () => selectHistoryItem(Number(el.dataset.id)));
+  });
+
+  if (state.selectedHistoryId && state.history.some((r) => r.id === state.selectedHistoryId)) {
+    selectHistoryItem(state.selectedHistoryId);
+  } else {
+    selectHistoryItem(state.history[0].id);
+  }
+}
+
+async function selectHistoryItem(id) {
+  state.selectedHistoryId = id;
+  document.querySelectorAll(".history-item").forEach((el) => {
+    el.classList.toggle("selected", Number(el.dataset.id) === id);
+  });
+  const roast = await api(`/api/roasts/${id}`);
+  const loss =
+    roast.green_weight_g > 0 && roast.roasted_weight_g > 0
+      ? `${(((roast.green_weight_g - roast.roasted_weight_g) / roast.green_weight_g) * 100).toFixed(1)}%`
+      : "未填熟豆重";
+
+  $("history-detail").innerHTML = `
+    <div class="pd-header">
+      <div>
+        <h3>${escapeHtml(roast.title)}</h3>
+        <div class="muted">${fmtDate(roast.created_at)} · ${escapeHtml(roast.bean_name)} · ${escapeHtml(roast.roast_level)}</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-amber btn-sm" id="btn-hist-ghost">📌 載入為背景曲線</button>
+        <a class="btn btn-outline btn-sm" href="/api/roasts/${roast.id}/export.alog" download>⬇ 匯出 .alog</a>
+        <button class="btn btn-danger btn-sm" id="btn-hist-del">刪除</button>
+      </div>
+    </div>
+    <div class="pd-preview-wrap">
+      <canvas id="history-preview-canvas"></canvas>
+    </div>
+    <div class="spec-grid">
+      <div class="spec-box"><div class="spec-k">總時間</div><div class="spec-v">${fmtTime(roast.duration_sec)}</div></div>
+      <div class="spec-box"><div class="spec-k">入豆 / 下豆溫</div><div class="spec-v">${roast.charge_temp}° / ${roast.drop_temp}°C</div></div>
+      <div class="spec-box"><div class="spec-k">發展率 DTR</div><div class="spec-v">${Number(roast.dtr_pct || 0).toFixed(1)}%</div></div>
+      <div class="spec-box"><div class="spec-k">豆重 / 失重率</div><div class="spec-v">${roast.green_weight_g}g → ${roast.roasted_weight_g}g (${loss})</div></div>
+    </div>
+    <div class="detail-section">
+      <h4>📝 烘焙筆記</h4>
+      <div class="logic-text">${escapeHtml(roast.notes || "無筆記")}</div>
+    </div>
+  `;
+
+  requestAnimationFrame(() => {
+    drawRoastChart($("history-preview-canvas"), {
+      samples: roast.samples || [],
+      ghost: null,
+      events: roast.events || {},
+      interactive: false,
+    });
+  });
+
+  $("btn-hist-ghost").addEventListener("click", async () => {
+    await api("/api/ghost", "POST", { source: "history", id: String(roast.id) });
+    showToast(`已載入歷史曲線：${roast.title}`);
+    switchView("console");
+  });
+  $("btn-hist-del").addEventListener("click", async () => {
+    if (!confirm(`確定要刪除「${roast.title}」嗎？`)) return;
+    await api(`/api/roasts/${roast.id}`, "DELETE");
+    state.selectedHistoryId = null;
+    showToast("已刪除紀錄");
+    loadHistory();
+  });
+}
+
+// ---- Navigation & Event Bindings ----
+function switchView(viewName) {
+  document.querySelectorAll(".nav-tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.view === viewName);
+  });
+  document.querySelectorAll(".view").forEach((v) => {
+    v.classList.toggle("active", v.id === `view-${viewName}`);
+  });
+  if (viewName === "console") {
+    requestAnimationFrame(() =>
+      drawRoastChart($("roast-canvas"), {
+        samples: state.samples,
+        ghost: state.ghost,
+        events: state.events,
+        hoverX: state.hoverX,
+        interactive: true,
+      })
+    );
+  } else if (viewName === "profiles") {
+    renderProfileDetail();
+  } else if (viewName === "history") {
+    loadHistory();
+  }
+}
+
+async function sendControl(payload) {
+  try {
+    await api("/api/control", "POST", payload);
+  } catch (e) {
+    showToast(`控制失敗：${e.message}`);
+  }
+}
+
+function bindSlider(elId, lblId, key, suffix = "") {
+  const el = $(elId);
+  const lbl = $(lblId);
+  el.addEventListener("pointerdown", () => { draggingSlider = key; });
+  el.addEventListener("input", () => {
+    draggingSlider = key;
+    lbl.textContent = `${el.value}${suffix}`;
+  });
+  const commit = async () => {
+    draggingSlider = null;
+    const val = Number(el.value);
+    const body = {};
+    body[key === "filter" ? "filter_fan" : key] = val;
+    await sendControl(body);
+  };
+  el.addEventListener("change", commit);
+  el.addEventListener("pointerup", () => { draggingSlider = null; });
+}
+
+function setupBindings() {
+  // Tabs
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  // Sliders
+  bindSlider("rng-heat", "lbl-heat", "heat", "");
+  bindSlider("rng-vent", "lbl-vent", "vent", "");
+  bindSlider("rng-filter", "lbl-filter", "filter", "%");
+  bindSlider("rng-cool", "lbl-cool", "cool", "%");
+
+  // Step buttons (+/-5, +/-10)
+  document.querySelectorAll(".step-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const target = btn.dataset.target;
+      const delta = Number(btn.dataset.delta);
+      const cur = state.telemetry[target] || 0;
+      const next = Math.max(0, Math.min(100, cur + delta));
+      const body = {};
+      body[target] = next;
+      await sendControl(body);
+    });
+  });
+
+  // Quick preset value buttons
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const body = {};
+      body[btn.dataset.target] = Number(btn.dataset.val);
+      await sendControl(body);
+    });
+  });
+
+  // Auxiliary toggle switches
+  $("btn-drum").addEventListener("click", async () => {
+    const next = !(state.telemetry.drum > 0);
+    await sendControl({ drum: next });
+    showToast(`滾筒馬達已${next ? "開啟" : "關閉"}`);
+  });
+
+  $("btn-filter-toggle").addEventListener("click", async () => {
+    const next = state.telemetry.filter_fan > 0 ? 0 : 100;
+    await sendControl({ filter_fan: next });
+  });
+
+  $("btn-cool-toggle").addEventListener("click", async () => {
+    const next = state.telemetry.cool > 0 ? 0 : 100;
+    await sendControl({ cool: next });
+  });
+
+  // Safety buttons
+  $("btn-estop").addEventListener("click", async () => {
+    await api("/api/estop", "POST");
+    showToast("🚨 已執行緊急停止：火力 0% + 排風 100%");
+  });
+  $("btn-off").addEventListener("click", async () => {
+    await api("/api/power_off", "POST");
+    showToast("⏻ 已關閉全部負載");
+  });
+
+  // Workflow & Events
+  $("btn-preheat").addEventListener("click", async () => {
+    const target = Number($("inp-preheat-target").value) || state.ghost?.charge_temp || 200;
+    await api("/api/preheat", "POST", { target_temp: target });
+    showToast(`🔥 開始自動預熱，到達 ${target}°C 將自動停止加熱並穩溫`);
+  });
+
+  // Weight, Preheat Target & Auto-Schedule controls
+  $("inp-green-weight").addEventListener("change", async (e) => {
+    const g = Number(e.target.value);
+    if (g >= 50 && g <= 1000) {
+      await api("/api/settings", "POST", { green_weight_g: g });
+      showToast(`已設定本次生豆重量：${g}g`);
+    }
+  });
+  $("inp-preheat-target").addEventListener("change", async (e) => {
+    const t = Number(e.target.value);
+    if (t >= 60 && t <= 230) {
+      await api("/api/settings", "POST", { preheat_target: t });
+      showToast(`預熱目標溫度已設為 ${t}°C`);
+    }
+  });
+  $("btn-auto-schedule").addEventListener("click", async () => {
+    const next = !state.auto_schedule;
+    await api("/api/settings", "POST", { auto_schedule: next });
+    showToast(next ? "🤖 已開啟自動跟隨曲線排程" : "✋ 已切換為純手動調整火力/排風");
+  });
+  $("btn-reconnect-hw").addEventListener("click", async () => {
+    try {
+      await api("/api/reconnect", "POST");
+      showToast("✓ 已重新連線至模組 B！");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.querySelectorAll(".ev-btn[data-ev]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ev = btn.dataset.ev;
+      const autoCool = $("chk-auto-cool").checked;
+      await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
+      showToast(`已標記事件：${btn.textContent.trim()}`);
+    });
+  });
+
+  $("btn-reset").addEventListener("click", async () => {
+    if (state.samples.length > 5 && !confirm("確定要清空目前的烘焙曲線並重置嗎？")) return;
+    await api("/api/reset", "POST");
+    showToast("已重置目前曲線");
+  });
+
+  // Ghost bar buttons
+  $("btn-choose-ghost").addEventListener("click", () => switchView("profiles"));
+  $("btn-clear-ghost").addEventListener("click", async () => {
+    await api("/api/ghost", "POST", { source: "clear" });
+    showToast("已清除背景參考曲線");
+  });
+
+  // Simulator bar buttons
+  document.querySelectorAll(".speed-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const spd = Number(btn.dataset.speed);
+      await api("/api/sim", "POST", { sim_speed: spd });
+      showToast(`模擬倍速已設為 ${spd}x`);
+    });
+  });
+  $("btn-fast-preheat").addEventListener("click", async () => {
+    const target = state.ghost?.charge_temp || 200;
+    await api("/api/sim", "POST", { fast_preheat_temp: target });
+    showToast(`⚡ 已快速預熱至 ${target}°C，準備好即可按「入豆 Charge」`);
+  });
+
+  // Chart mouse hover
+  const canvas = $("roast-canvas");
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    state.hoverX = e.clientX - r.left;
+    drawRoastChart(canvas, {
+      samples: state.samples,
+      ghost: state.ghost,
+      events: state.events,
+      hoverX: state.hoverX,
+      interactive: true,
+    });
+  });
+  canvas.addEventListener("mouseleave", () => {
+    state.hoverX = null;
+    $("chart-hover").textContent = "將滑鼠移至曲線查看數值";
+    drawRoastChart(canvas, {
+      samples: state.samples,
+      ghost: state.ghost,
+      events: state.events,
+      hoverX: null,
+      interactive: true,
+    });
+  });
+
+  // Profile filters
+  $("roast-level-tabs").querySelectorAll(".filter-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      state.filterLevel = tab.dataset.level;
+      $("roast-level-tabs").querySelectorAll(".filter-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      renderProfileList();
+      renderProfileDetail();
+    });
+  });
+  $("trait-chips").querySelectorAll(".trait-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      state.filterTrait = chip.dataset.trait;
+      $("trait-chips").querySelectorAll(".trait-chip").forEach((c) => c.classList.toggle("active", c === chip));
+      renderProfileList();
+      renderProfileDetail();
+    });
+  });
+
+  // Save Roast Modal
+  $("btn-open-save").addEventListener("click", () => {
+    if (!state.samples.length) {
+      showToast("請先開始烘焙（按「入豆 Charge」）累積曲線資料再儲存");
+      return;
+    }
+    const bean = state.batch_meta.bean_name || "自訂咖啡豆";
+    const lvl = state.batch_meta.roast_level || "中焙";
+    $("save-title").value = `${bean} · ${lvl}`;
+    $("save-bean").value = bean;
+    $("save-level").value = lvl;
+    $("save-green-g").value = state.batch_meta.green_weight_g || 350;
+    $("save-roasted-g").value = 0;
+    $("save-notes").value = "";
+    $("modal-save").classList.remove("hidden");
+  });
+
+  $("form-save-roast").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/roasts/save", "POST", {
+        title: $("save-title").value.trim(),
+        bean_name: $("save-bean").value.trim(),
+        roast_level: $("save-level").value.trim(),
+        green_weight_g: Number($("save-green-g").value) || 350,
+        roasted_weight_g: Number($("save-roasted-g").value) || 0,
+        notes: $("save-notes").value.trim(),
+      });
+      $("modal-save").classList.add("hidden");
+      showToast("✓ 烘焙紀錄已成功儲存！");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Simulator Toggle Switch (Default OFF = Real Hardware)
+  $("btn-sim-toggle").addEventListener("click", async () => {
+    const currentlySim = state.telemetry.mode === "simulator";
+    if (!currentlySim) {
+      // Switching Hardware -> Simulator: safe & immediate (sends OFF to real roaster first)
+      try {
+        await api("/api/mode", "POST", { mode: "simulator" });
+        showToast("🧪 已開啟模擬模式（實體烘豆機已安全送出 OFF）");
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    // Switching Simulator -> Real Hardware: show safety confirmation modal
+    $("modal-mode-title").textContent = "🔥 關閉模擬模式，切換至實體烘豆機";
+    $("modal-mode-desc").textContent =
+      "關閉模擬模式後將直接連線 RPI 序列埠控制真實黑武士烘豆機（連線初期所有火力／馬達會先歸零）。請確認機台周圍安全！";
+    $("modal-port-wrap").classList.remove("hidden");
+    $("input-serial-port").value = state.telemetry.port && state.telemetry.port !== "SIMULATOR" ? state.telemetry.port : "/dev/ttyUSB0";
+    $("btn-confirm-mode").dataset.targetMode = "hardware";
+    $("modal-mode").classList.remove("hidden");
+  });
+
+  $("btn-confirm-mode").addEventListener("click", async (e) => {
+    const targetMode = e.currentTarget.dataset.targetMode;
+    try {
+      await api("/api/mode", "POST", {
+        mode: targetMode,
+        port: $("input-serial-port").value.trim() || "/dev/ttyUSB0",
+      });
+      $("modal-mode").classList.add("hidden");
+      showToast(targetMode === "hardware" ? "🔥 已連線至實體烘豆機！" : "🧪 已切換回模擬模式");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Close modals
+  document.querySelectorAll("[data-close]").forEach((el) => {
+    el.addEventListener("click", () => $(el.dataset.close).classList.add("hidden"));
+  });
+
+  $("btn-refresh-history").addEventListener("click", loadHistory);
+
+  window.addEventListener("resize", () => {
+    drawRoastChart($("roast-canvas"), {
+      samples: state.samples,
+      ghost: state.ghost,
+      events: state.events,
+      hoverX: state.hoverX,
+      interactive: true,
+    });
+  });
+}
+
+// ---- Boot ----
+(async function init() {
+  setupBindings();
+  await loadProfiles();
+  try {
+    const initial = await api("/api/state");
+    applyServerState(initial);
+  } catch (e) {
+    console.error(e);
+  }
+  connectWS();
+})();
