@@ -314,7 +314,9 @@ function renderLiveUI() {
   $("val-tp").textContent = tp ? `回溫點 TP：${fmtTime(tp.t)} @ ${tp.bt}°C` : "回溫點 TP：自動偵測中";
 
   $("val-dtr").innerHTML = `${m.dtr_pct.toFixed(1)}<span class="unit">%</span>`;
-  $("val-dt-time").textContent = `發展 ${fmtTime(m.dev_time_sec)}`;
+  $("val-dt-time").textContent = state.events.FC_START
+    ? `發展 ${fmtTime(m.dev_time_sec)}`
+    : "待按「一爆 FCs」起算";
   $("pb-dry").style.width = `${m.drying_pct}%`;
   $("pb-mai").style.width = `${m.maillard_pct}%`;
   $("pb-dev").style.width = `${m.dtr_pct}%`;
@@ -1079,8 +1081,19 @@ function setupBindings() {
     if (!topic) { showToast("請先輸入 ntfy 頻道名稱"); return; }
     try {
       await api("/api/settings", "POST", { ntfy_topic: topic });
-      await api("/api/notify/test", "POST");
+      await api("/api/notify/test", "POST", { delay_sec: 0 });
       showToast("📲 測試推播已發送至手機！");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("btn-test-ntfy-delay").addEventListener("click", async () => {
+    const topic = $("inp-ntfy-topic").value.trim();
+    if (!topic) { showToast("請先輸入 ntfy 頻道名稱"); return; }
+    try {
+      await api("/api/settings", "POST", { ntfy_topic: topic });
+      await api("/api/notify/test", "POST", { delay_sec: 5 });
+      showToast("⏱ 已排程 5 秒後推播！現在可立刻切換到 YouTube 或鎖屏實測");
     } catch (err) {
       showToast(err.message);
     }

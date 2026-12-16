@@ -212,15 +212,32 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
     return manager.get_snapshot(include_samples=False)
 
 
+class TestPushRequest(BaseModel):
+    delay_sec: int = Field(0, ge=0, le=30)
+
+
 @app.post("/api/notify/test")
-async def test_push() -> Dict[str, Any]:
+async def test_push(req: Optional[TestPushRequest] = None) -> Dict[str, Any]:
     if not manager.ntfy_topic:
         raise HTTPException(status_code=400, detail="請先輸入 ntfy 推播頻道名稱")
+    delay = req.delay_sec if req else 0
+    if delay > 0:
+        async def _delayed() -> None:
+            await asyncio.sleep(delay)
+            await asyncio.to_thread(
+                manager.send_push_notification,
+                "Drop Beans Test!",
+                "黑武士背景推播實測成功！即使你在看 YouTube 或鎖屏，準備下豆時都會這樣通知你。",
+                "urgent",
+            )
+        asyncio.create_task(_delayed())
+        return {"ok": True, "scheduled_sec": delay}
+
     ok = await asyncio.to_thread(
         manager.send_push_notification,
         "Roaster Test",
         "黑武士烘豆控制台測試通知：收到這則訊息代表手機鎖屏推播已設定成功！",
-        "default",
+        "high",
     )
     if not ok:
         raise HTTPException(status_code=500, detail="推播發送失敗，請確認 RPI 網路可連線 ntfy.sh")

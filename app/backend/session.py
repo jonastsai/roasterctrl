@@ -70,6 +70,7 @@ class RoastSessionManager:
         self._prefs_path: Path = storage.db_path.parent / "prefs.json"
         self.ntfy_topic: str = self._load_prefs().get("ntfy_topic", "")
         self._notified_preheat: bool = False
+        self._notified_near_fc: bool = False
         self._notified_near_drop: bool = False
 
         # Live metadata for current batch
@@ -164,6 +165,7 @@ class RoastSessionManager:
             "subtitle": profile["subtitle"],
             "roast_level_label": profile["roast_level_label"],
             "charge_temp": profile["charge_temp"],
+            "fc_start_target": profile.get("fc_start_target"),
             "drop_temp": profile["drop_temp"],
             "dtr_target": profile["dtr_target"],
             "stages": profile["stages"],
@@ -265,6 +267,7 @@ class RoastSessionManager:
         self._last_preheat_ctrl = (-1, -1)
         self._last_preheat_adj_wall = 0.0
         self._notified_preheat = False
+        self._notified_near_fc = False
         self._notified_near_drop = False
 
     def start_preheat(self, target_temp: Optional[float] = None) -> None:
@@ -359,8 +362,17 @@ class RoastSessionManager:
             self.reset_roast()
             self.phase = "ROASTING"
             self.driver.on_charge()
-            # Apply stage 0 immediately if auto_schedule is enabled
-            self._apply_auto_schedule()
+            # Even if user skipped Preheat and pressed Charge directly, always start drum,
+            # turn off cooling, and ensure heat + vent are active!
+            self.driver.set_drum(True)
+            self.driver.set_cool(0)
+            if self.auto_schedule and self.ghost and self.ghost.get("stages"):
+                self._apply_auto_schedule()
+            else:
+                if self.telemetry.heat == 0:
+                    self.driver.set_heat(70)
+                if self.telemetry.vent == 0:
+                    self.driver.set_vent(25)
             self.telemetry = self.driver.read()
             bt = self.telemetry.bt
             self.elapsed_sec = 0.0
@@ -538,6 +550,24 @@ class RoastSessionManager:
                 if st["start_sec"] <= t_now <= st["end_sec"]:
                     active_stage = st
                     break
+
+            fc_target = (self.ghost.get("fc_start_target") or {}).get("bt")
+            if (
+                self.phase == "ROASTING"
+                and fc_target
+                and "FC_START" not in self.events
+                and self.elapsed_sec > 180
+                and self.telemetry.bt >= fc_target - 4.0
+                and not self._notified_near_fc
+            ):
+                self._notified_near_fc = True
+                asyncio.get_event_loop().run_in_executor(
+                    None,
+                    self.send_push_notification,
+                    "Approaching First Crack",
+                    f"黑武士豆溫已達 {self.telemetry.bt:.1f}°C，即將進入一爆（預估 {fc_target}°C），聽到爆裂聲請按「一爆開始 FCs」開始計算發展率！",
+                    "high",
+                )
 
             drop_target = self.ghost.get("drop_temp")
             if self.phase == "ROASTING" and drop_target and self.telemetry.bt >= drop_target - 3.0:
