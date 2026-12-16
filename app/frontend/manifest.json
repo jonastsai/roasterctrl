@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "黑武士烘豆控制台",
   "short_name": "黑武士烘豆",
   "description": "Skywalker 黑武士咖啡烘豆機無線控制台與烘豆曲線庫",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0f1115",
@@ -12,13 +14,19 @@
       "src": "/static/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/static/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
