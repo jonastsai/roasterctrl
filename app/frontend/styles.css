@@ -1084,9 +1084,11 @@ html, body {
     width: 100%;
     justify-content: space-between;
     gap: 6px;
+    flex-wrap: nowrap;
   }
-  .hw-badge { font-size: 11px; padding: 4px 8px; }
-  .sim-switch-btn { font-size: 11px; padding: 4px 9px; }
+  .mini-live, #btn-open-notify { display: none; }
+  .hw-badge { font-size: 11px; padding: 5px 9px; white-space: nowrap; }
+  .sim-switch-btn { font-size: 11px; padding: 5px 10px; white-space: nowrap; }
   .kpi-value { font-size: 26px; }
   .chart-wrap { height: 270px; }
   .safety-card { grid-template-columns: 1fr; }

@@ -42,6 +42,11 @@ if [[ -f "${HOME}/.config/systemd/user/${SERVICE_NAME}.service" ]]; then
   echo "已移除 user-level 服務: ~/.config/systemd/user/${SERVICE_NAME}.service"
 fi
 
+if [[ -f "/etc/avahi/services/${SERVICE_NAME}.service" ]]; then
+  ${SUDO} rm -f "/etc/avahi/services/${SERVICE_NAME}.service"
+  echo "已移除 Avahi mDNS 服務設定: /etc/avahi/services/${SERVICE_NAME}.service"
+fi
+
 if [[ "${PURGE}" == "true" ]]; then
   rm -rf "${REPO_DIR}/app/.venv"
   echo "已刪除 Python 虛擬環境 (${REPO_DIR}/app/.venv)。"
