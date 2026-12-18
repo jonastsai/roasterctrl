@@ -93,6 +93,28 @@ class RoastStorage:
             for col in ("bean_country", "bean_process", "bean_farm"):
                 if col not in existing_cols:
                     conn.execute(f"ALTER TABLE roasts ADD COLUMN {col} TEXT DEFAULT ''")
+            if "green_bean_id" not in existing_cols:
+                conn.execute("ALTER TABLE roasts ADD COLUMN green_bean_id INTEGER DEFAULT NULL")
+
+            # Green bean inventory table
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS green_beans (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    bean_country TEXT DEFAULT '',
+                    bean_process TEXT DEFAULT '',
+                    bean_farm TEXT DEFAULT '',
+                    initial_weight_g REAL NOT NULL DEFAULT 990,
+                    remaining_weight_g REAL NOT NULL DEFAULT 990,
+                    default_profile_id TEXT DEFAULT '',
+                    purchase_date TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    archived INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
 
             # Dedicated manageable tag table (so users can cleanly add & delete tags)
             conn.execute(
@@ -122,10 +144,16 @@ class RoastStorage:
                     roast_level TEXT DEFAULT '',
                     preheat_target REAL DEFAULT 200,
                     notes TEXT DEFAULT '',
-                    roast_id INTEGER DEFAULT NULL
+                    roast_id INTEGER DEFAULT NULL,
+                    green_bean_id INTEGER DEFAULT NULL
                 )
                 """
             )
+            batch_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(roast_batches)").fetchall()
+            }
+            if "green_bean_id" not in batch_cols:
+                conn.execute("ALTER TABLE roast_batches ADD COLUMN green_bean_id INTEGER DEFAULT NULL")
             # App flags table for one-time migrations/seeding (so deleted tags never resurrect)
             conn.execute(
                 """
@@ -270,8 +298,8 @@ class RoastStorage:
                     roast_level, mode, profile_id,
                     green_weight_g, roasted_weight_g, duration_sec,
                     charge_temp, drop_temp, dtr_pct, notes,
-                    events_json, samples_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    events_json, samples_json, green_bean_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data.get("created_at", time.time()),
@@ -292,6 +320,7 @@ class RoastStorage:
                     data.get("notes", ""),
                     json.dumps(data.get("events", {}), ensure_ascii=False),
                     json.dumps(data.get("samples", []), ensure_ascii=False),
+                    data.get("green_bean_id"),
                 ),
             )
             rid = int(cur.lastrowid)
@@ -414,8 +443,8 @@ class RoastStorage:
                     created_at, sort_order, status,
                     bean_country, bean_process, bean_farm,
                     green_weight_g, profile_id, profile_name, roast_level,
-                    preheat_target, notes
-                ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    preheat_target, notes, green_bean_id
+                ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     time.time(),
@@ -429,6 +458,7 @@ class RoastStorage:
                     (data.get("roast_level") or "").strip(),
                     float(data.get("preheat_target", 200) or 200),
                     (data.get("notes") or "").strip(),
+                    data.get("green_bean_id"),
                 ),
             )
             bid = int(cur.lastrowid)
@@ -456,7 +486,8 @@ class RoastStorage:
                     preheat_target = COALESCE(?, preheat_target),
                     notes = COALESCE(?, notes),
                     status = COALESCE(?, status),
-                    roast_id = COALESCE(?, roast_id)
+                    roast_id = COALESCE(?, roast_id),
+                    green_bean_id = CASE WHEN ? THEN ? ELSE green_bean_id END
                 WHERE id = ?
                 """,
                 (
@@ -471,6 +502,8 @@ class RoastStorage:
                     data.get("notes"),
                     data.get("status"),
                     data.get("roast_id"),
+                    1 if "green_bean_id" in data else 0,
+                    data.get("green_bean_id"),
                     batch_id,
                 ),
             )
@@ -519,6 +552,174 @@ class RoastStorage:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM roast_batches WHERE status = 'done'")
             return cur.rowcount
+
+    # ---- Green Bean Inventory CRUD ----
+    def _enrich_green_bean(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["bean_name"] = compose_bean_name(
+            d.get("bean_country", ""),
+            d.get("bean_process", ""),
+            d.get("bean_farm", ""),
+        )
+        d["in_stock"] = (float(d.get("remaining_weight_g") or 0) > 0) and (int(d.get("archived") or 0) == 0)
+        return d
+
+    def list_green_beans(self, only_in_stock: bool = False) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            where = "WHERE remaining_weight_g > 0 AND archived = 0" if only_in_stock else ""
+            rows = conn.execute(
+                f"""
+                SELECT * FROM green_beans
+                {where}
+                ORDER BY
+                    CASE WHEN remaining_weight_g > 0 AND archived = 0 THEN 0 ELSE 1 END,
+                    updated_at DESC,
+                    id DESC
+                """
+            ).fetchall()
+            return [self._enrich_green_bean(r) for r in rows]
+
+    def get_green_bean(self, bean_id: int) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM green_beans WHERE id = ?", (bean_id,)).fetchone()
+            return self._enrich_green_bean(row) if row else None
+
+    def create_green_bean(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        now = time.time()
+        country = (data.get("bean_country") or "").strip()
+        process = (data.get("bean_process") or "").strip()
+        farm = " ".join(split_farm_tokens(data.get("bean_farm") or ""))
+        init_g = max(0.0, float(data.get("initial_weight_g", 990.0) if data.get("initial_weight_g") is not None else 990.0))
+        rem_g = max(
+            0.0,
+            float(data["remaining_weight_g"]) if data.get("remaining_weight_g") is not None else init_g,
+        )
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO green_beans (
+                    created_at, updated_at,
+                    bean_country, bean_process, bean_farm,
+                    initial_weight_g, remaining_weight_g,
+                    default_profile_id, purchase_date, notes, archived
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    now,
+                    country,
+                    process,
+                    farm,
+                    init_g,
+                    rem_g,
+                    (data.get("default_profile_id") or "").strip(),
+                    (data.get("purchase_date") or "").strip(),
+                    (data.get("notes") or "").strip(),
+                    1 if data.get("archived") else 0,
+                ),
+            )
+            bid = int(cur.lastrowid)
+        self.add_bean_tags(country, process, farm)
+        return self.get_green_bean(bid)  # type: ignore[return-value]
+
+    def update_green_bean(self, bean_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        existing = self.get_green_bean(bean_id)
+        if not existing:
+            return None
+        country = data["bean_country"].strip() if data.get("bean_country") is not None else existing["bean_country"]
+        process = data["bean_process"].strip() if data.get("bean_process") is not None else existing["bean_process"]
+        farm = (
+            " ".join(split_farm_tokens(data["bean_farm"]))
+            if data.get("bean_farm") is not None
+            else existing["bean_farm"]
+        )
+        init_g = (
+            max(0.0, float(data["initial_weight_g"]))
+            if data.get("initial_weight_g") is not None
+            else float(existing["initial_weight_g"])
+        )
+        rem_g = (
+            max(0.0, float(data["remaining_weight_g"]))
+            if data.get("remaining_weight_g") is not None
+            else float(existing["remaining_weight_g"])
+        )
+        archived = (
+            (1 if data["archived"] else 0)
+            if data.get("archived") is not None
+            else int(existing["archived"])
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE green_beans
+                SET updated_at = ?,
+                    bean_country = ?,
+                    bean_process = ?,
+                    bean_farm = ?,
+                    initial_weight_g = ?,
+                    remaining_weight_g = ?,
+                    default_profile_id = COALESCE(?, default_profile_id),
+                    purchase_date = COALESCE(?, purchase_date),
+                    notes = COALESCE(?, notes),
+                    archived = ?
+                WHERE id = ?
+                """,
+                (
+                    time.time(),
+                    country,
+                    process,
+                    farm,
+                    init_g,
+                    rem_g,
+                    data.get("default_profile_id"),
+                    data.get("purchase_date"),
+                    data.get("notes"),
+                    archived,
+                    bean_id,
+                ),
+            )
+        self.add_bean_tags(country, process, farm)
+        return self.get_green_bean(bean_id)
+
+    def adjust_green_bean_stock(
+        self,
+        bean_id: int,
+        delta_g: Optional[float] = None,
+        set_remaining_g: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        existing = self.get_green_bean(bean_id)
+        if not existing:
+            return None
+        cur_rem = float(existing["remaining_weight_g"] or 0.0)
+        cur_init = float(existing["initial_weight_g"] or 0.0)
+        if set_remaining_g is not None:
+            new_rem = max(0.0, float(set_remaining_g))
+        elif delta_g is not None:
+            new_rem = max(0.0, cur_rem + float(delta_g))
+        else:
+            new_rem = cur_rem
+        new_init = max(cur_init, new_rem)
+        archived = 0 if new_rem > 0 else int(existing["archived"])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE green_beans
+                SET updated_at = ?, initial_weight_g = ?, remaining_weight_g = ?, archived = ?
+                WHERE id = ?
+                """,
+                (time.time(), new_init, round(new_rem, 1), archived, bean_id),
+            )
+        return self.get_green_bean(bean_id)
+
+    def deduct_green_bean(self, bean_id: int, grams: float) -> Optional[Dict[str, Any]]:
+        if grams <= 0:
+            return self.get_green_bean(bean_id)
+        return self.adjust_green_bean_stock(bean_id, delta_g=-abs(float(grams)))
+
+    def delete_green_bean(self, bean_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM green_beans WHERE id = ?", (bean_id,))
+            return cur.rowcount > 0
 
     def export_artisan_alog(self, roast_id: int) -> Optional[str]:
         """Export roast as a simplified Artisan-compatible .alog dictionary format."""

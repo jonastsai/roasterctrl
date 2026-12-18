@@ -79,14 +79,16 @@ class RoastSessionManager:
         # Live metadata for current batch
         self.active_batch_id: Optional[int] = None
         self.last_saved_roast_id: Optional[int] = None
+        self._deducted_inventory: bool = False
         self.batch_meta: Dict[str, Any] = {
             "title": "",
+            "green_bean_id": None,
             "bean_country": "肯亞",
             "bean_process": "水洗",
             "bean_farm": "AA / AB (SL28, SL34)",
             "bean_name": "肯亞 · 水洗 · AA / AB (SL28, SL34)",
             "roast_level": "中焙",
-            "green_weight_g": 350,
+            "green_weight_g": 320,
             "roasted_weight_g": 0,
             "notes": "",
         }
@@ -193,6 +195,7 @@ class RoastSessionManager:
         farm = profile.get("bean_type", "").strip()
         if country and farm.startswith(country):
             farm = farm[len(country):].strip()
+        self.batch_meta["green_bean_id"] = None
         self.batch_meta["bean_country"] = country
         self.batch_meta["bean_process"] = process
         self.batch_meta["bean_farm"] = farm
@@ -201,6 +204,25 @@ class RoastSessionManager:
         self.batch_meta["green_weight_g"] = profile["batch_size_g"]
         self._last_applied_stage_idx = -1
         return self.ghost
+
+    def select_green_bean(self, bean_id: int, apply_profile: bool = True) -> Dict[str, Any]:
+        bean = self.storage.get_green_bean(bean_id)
+        if not bean:
+            raise ValueError("找不到指定的生豆庫存")
+        if apply_profile and bean.get("default_profile_id") and self.phase != "ROASTING":
+            self.load_preset_ghost(bean["default_profile_id"])
+            self.auto_schedule = True
+        self.batch_meta["green_bean_id"] = bean["id"]
+        self.batch_meta["bean_country"] = bean["bean_country"]
+        self.batch_meta["bean_process"] = bean["bean_process"]
+        self.batch_meta["bean_farm"] = bean["bean_farm"]
+        self.batch_meta["bean_name"] = bean["bean_name"]
+        # If remaining stock is less than current batch weight (and > 50g), gently adjust batch weight to remaining stock
+        rem = float(bean.get("remaining_weight_g") or 0)
+        cur_w = float(self.batch_meta.get("green_weight_g") or 320)
+        if 50.0 <= rem < cur_w:
+            self.batch_meta["green_weight_g"] = round(rem, 0)
+        return self.get_snapshot(include_samples=False)
 
     def load_history_ghost(self, roast_id: int) -> Optional[Dict[str, Any]]:
         roast = self.storage.get_roast(roast_id)
@@ -248,6 +270,7 @@ class RoastSessionManager:
         country = (batch.get("bean_country") or "").strip()
         process = (batch.get("bean_process") or "").strip()
         farm = (batch.get("bean_farm") or "").strip()
+        self.batch_meta["green_bean_id"] = batch.get("green_bean_id")
         self.batch_meta["bean_country"] = country
         self.batch_meta["bean_process"] = process
         self.batch_meta["bean_farm"] = farm
@@ -328,6 +351,7 @@ class RoastSessionManager:
         self._notified_near_fc = False
         self._notified_near_drop = False
         self._auto_cooled_198 = False
+        self._deducted_inventory = False
         self.last_saved_roast_id = None
 
     def start_preheat(self, target_temp: Optional[float] = None) -> None:
@@ -540,6 +564,22 @@ class RoastSessionManager:
                         "notes": self.batch_meta.get("notes", ""),
                     })
                 ev["saved_roast_id"] = self.last_saved_roast_id
+                # Auto-deduct roasted green weight from linked Green Bean Inventory once per roast
+                gbid = self.batch_meta.get("green_bean_id")
+                used_g = float(self.batch_meta.get("green_weight_g") or 0)
+                if gbid is not None and used_g > 0 and not self._deducted_inventory:
+                    self._deducted_inventory = True
+                    updated_bean = self.storage.deduct_green_bean(int(gbid), used_g)
+                    if updated_bean:
+                        ev["inventory_deducted"] = {
+                            "bean_id": int(gbid),
+                            "bean_name": updated_bean.get("bean_name", ""),
+                            "deducted_g": used_g,
+                            "remaining_g": updated_bean.get("remaining_weight_g", 0),
+                            "depleted": not updated_bean.get("in_stock", False),
+                        }
+                        if not updated_bean.get("in_stock", False):
+                            self.batch_meta["green_bean_id"] = None
                 if self.active_batch_id is not None:
                     self.storage.set_batch_status(
                         self.active_batch_id, "done", roast_id=self.last_saved_roast_id
@@ -589,6 +629,7 @@ class RoastSessionManager:
             "notes": self.batch_meta.get("notes", ""),
             "events": self.events,
             "samples": self.samples,
+            "green_bean_id": self.batch_meta.get("green_bean_id"),
         }
         rid = self.storage.save_roast(payload)
         self.last_saved_roast_id = rid
@@ -753,6 +794,7 @@ class RoastSessionManager:
         )
         batches = self.storage.list_batches()
         pending_batches = [b for b in batches if b["status"] == "pending"]
+        in_stock_beans = self.storage.list_green_beans(only_in_stock=True)
         snap: Dict[str, Any] = {
             "type": "state",
             "phase": self.phase,
@@ -763,6 +805,8 @@ class RoastSessionManager:
             "active_batch_id": self.active_batch_id,
             "pending_batch_count": len(pending_batches),
             "next_pending_batch": pending_batches[0] if pending_batches else None,
+            "in_stock_beans": in_stock_beans,
+            "in_stock_bean_count": len(in_stock_beans),
             "last_saved_roast_id": self.last_saved_roast_id,
             "ntfy_topic": self.ntfy_topic,
             "telemetry": self.telemetry.to_dict(),

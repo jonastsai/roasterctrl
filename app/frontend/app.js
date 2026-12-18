@@ -9,6 +9,10 @@ const state = {
   active_batch_id: null,
   pending_batch_count: 0,
   next_pending_batch: null,
+  in_stock_beans: [],
+  in_stock_bean_count: 0,
+  greenBeans: [],
+  greenBeanFilter: "in_stock",
   last_saved_roast_id: null,
   ntfy_topic: "",
   sound_enabled: true,
@@ -214,6 +218,8 @@ function applyServerState(msg) {
   if ("active_batch_id" in msg) state.active_batch_id = msg.active_batch_id;
   if ("pending_batch_count" in msg) state.pending_batch_count = msg.pending_batch_count || 0;
   if ("next_pending_batch" in msg) state.next_pending_batch = msg.next_pending_batch;
+  if (Array.isArray(msg.in_stock_beans)) state.in_stock_beans = msg.in_stock_beans;
+  if ("in_stock_bean_count" in msg) state.in_stock_bean_count = msg.in_stock_bean_count || 0;
   if ("last_saved_roast_id" in msg) state.last_saved_roast_id = msg.last_saved_roast_id;
   if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
   if (Array.isArray(msg.comm_log)) state.comm_log = msg.comm_log;
@@ -393,11 +399,16 @@ function renderLiveUI() {
   }
   renderLiveBeanSummary();
 
-  // Nav pending batch badge & Next Batch quick-launch strip
+  // Nav pending batch badge, green bean count badge & Next Batch quick-launch strip
   const nbBadge = $("nav-batch-count");
   if (nbBadge) {
     nbBadge.textContent = String(state.pending_batch_count || 0);
     nbBadge.classList.toggle("hidden", !(state.pending_batch_count > 0));
+  }
+  const gbBadge = $("nav-beans-count");
+  if (gbBadge) {
+    gbBadge.textContent = String(state.in_stock_bean_count || 0);
+    gbBadge.classList.toggle("hidden", !(state.in_stock_bean_count > 0));
   }
   const nextCard = $("next-batch-card");
   const nb = state.next_pending_batch;
@@ -993,19 +1004,20 @@ async function loadBeanSuggestions() {
 
 function setTagManageMode(on) {
   state.tagManageMode = !!on;
-  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch"].forEach((id) => {
+  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch", "btn-manage-tags-gb"].forEach((id) => {
     const btn = $(id);
     if (!btn) return;
     btn.classList.toggle("managing", state.tagManageMode);
     btn.textContent = state.tagManageMode ? "✓ 完成刪除" : "🗑️ 刪除舊標籤";
   });
-  ["manage-hint-bean", "manage-hint-save", "manage-hint-batch"].forEach((id) => {
+  ["manage-hint-bean", "manage-hint-save", "manage-hint-batch", "manage-hint-gb"].forEach((id) => {
     const h = $(id);
     if (h) h.classList.toggle("hidden", !state.tagManageMode);
   });
   renderBeanModalTags();
   renderModalBeanTags();
   renderBatchModalTags();
+  renderGreenBeanModalTags();
 }
 
 async function deleteBeanTag(kind, value) {
@@ -1019,6 +1031,7 @@ async function deleteBeanTag(kind, value) {
     renderBeanModalTags();
     renderModalBeanTags();
     renderBatchModalTags();
+    renderGreenBeanModalTags();
     showToast(`已刪除標籤：${value}`);
   } catch (err) {
     showToast(err.message);
@@ -1085,15 +1098,61 @@ function renderLiveBeanSummary() {
   parseMultiTokens(m.bean_farm).forEach((tok) => {
     pills.push(`<span class="tag">🏡 ${escapeHtml(tok)}</span>`);
   });
+  if (m.green_bean_id) {
+    const linked = state.in_stock_beans.find((b) => b.id === m.green_bean_id);
+    if (linked) {
+      pills.push(`<span class="tag tag-stock" title="下豆後將自動扣除本鍋生豆重量">📦 庫存 ${Math.round(linked.remaining_weight_g)}g</span>`);
+    }
+  }
   box.innerHTML = pills.length
     ? pills.join("")
-    : '<span class="muted" style="font-size:12px;">尚未設定豆種，請點右側「✏️ 編輯豆種」</span>';
+    : '<span class="muted" style="font-size:12px;">尚未設定豆種，請點右側「🌱 選豆／編輯」</span>';
+}
+
+function renderInventoryQuickPicker(containerId, clearBtnId, selectedId, onPick) {
+  const box = $(containerId);
+  const clrBtn = $(clearBtnId);
+  if (!box) return;
+  const avail = state.in_stock_beans || [];
+  if (clrBtn) clrBtn.classList.toggle("hidden", !selectedId);
+  if (!avail.length) {
+    box.innerHTML = '<div class="muted" style="font-size:12px;">目前沒有庫存中的生豆，可至「🌱 生豆管理」新增或於下方手動輸入。</div>';
+    return;
+  }
+  box.innerHTML = avail
+    .map((b) => {
+      const active = Number(selectedId) === b.id ? "active" : "";
+      const rem = Math.round(b.remaining_weight_g || 0);
+      const pots = Math.max(1, Math.floor(rem / 300));
+      return `
+        <button type="button" class="inv-pick-btn ${active}" data-id="${b.id}">
+          <span class="inv-pick-name">${escapeHtml(b.bean_name || "未命名生豆")}</span>
+          <span class="inv-pick-sub">剩 ${rem}g（約 ${pots} 鍋）</span>
+        </button>
+      `;
+    })
+    .join("");
+  box.querySelectorAll(".inv-pick-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bean = avail.find((x) => x.id === Number(btn.dataset.id));
+      if (bean) onPick(bean);
+    });
+  });
 }
 
 function renderBeanModalTags() {
   const c = $("bean-country-input").value.trim();
   const p = $("bean-process-input").value.trim();
   const f = $("bean-farm-input").value.trim();
+  const selInvId = Number($("bean-green-bean-id")?.value || 0) || null;
+
+  renderInventoryQuickPicker("live-inv-picker", "btn-live-clear-inv", selInvId, (bean) => {
+    $("bean-green-bean-id").value = String(bean.id);
+    $("bean-country-input").value = bean.bean_country || "";
+    $("bean-process-input").value = bean.bean_process || "";
+    $("bean-farm-input").value = bean.bean_farm || "";
+    renderBeanModalTags();
+  });
 
   renderTagGroup("bean-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
     $("bean-country-input").value = val;
@@ -1154,6 +1213,26 @@ function renderBatchModalTags() {
   const c = cEl.value.trim();
   const p = $("batch-process-input").value.trim();
   const f = $("batch-farm-input").value.trim();
+  const selInvId = Number($("batch-green-bean-id")?.value || 0) || null;
+
+  renderInventoryQuickPicker("batch-inv-picker", "btn-batch-clear-inv", selInvId, (bean) => {
+    $("batch-green-bean-id").value = String(bean.id);
+    $("batch-country-input").value = bean.bean_country || "";
+    $("batch-process-input").value = bean.bean_process || "";
+    $("batch-farm-input").value = bean.bean_farm || "";
+    if (bean.default_profile_id) {
+      $("batch-profile-select").value = bean.default_profile_id;
+      const prof = state.profiles.find((x) => x.id === bean.default_profile_id);
+      if (prof) $("batch-preheat-input").value = prof.charge_temp;
+    }
+    const rem = Math.round(bean.remaining_weight_g || 0);
+    const curW = Number($("batch-weight-input").value) || 320;
+    if (rem >= 50 && rem < curW) {
+      $("batch-weight-input").value = rem;
+      syncWeightPresetActive(rem);
+    }
+    renderBatchModalTags();
+  });
 
   renderTagGroup("batch-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
     $("batch-country-input").value = val;
@@ -1199,6 +1278,7 @@ function openBatchModal(existing = null) {
   $("modal-batch-title").textContent = existing ? "✏️ 編輯烘豆批次" : "📋 新增待烘批次";
   $("btn-batch-submit").textContent = existing ? "✓ 儲存變更" : "✓ 加入排程";
   $("batch-edit-id").value = existing ? String(existing.id) : "";
+  $("batch-green-bean-id").value = existing && existing.green_bean_id ? String(existing.green_bean_id) : "";
   $("batch-country-input").value = existing ? (existing.bean_country || "") : "";
   $("batch-process-input").value = existing ? (existing.bean_process || "") : "";
   $("batch-farm-input").value = existing ? (existing.bean_farm || "") : "";
@@ -1323,6 +1403,195 @@ function renderBatchList() {
       await api(`/api/batches/${id}`, "DELETE");
       showToast("已刪除該批次");
       loadBatches();
+    });
+  });
+}
+
+// ---- Green Bean Inventory UI ----
+async function loadGreenBeans() {
+  const data = await api("/api/green_beans");
+  state.greenBeans = data.beans || [];
+  state.in_stock_beans = state.greenBeans.filter((b) => b.in_stock);
+  state.in_stock_bean_count = state.in_stock_beans.length;
+  renderGreenBeansView();
+}
+
+function populateGreenBeanProfileSelect(selectedId = "") {
+  const sel = $("gb-profile-select");
+  if (!sel) return;
+  const opts = ['<option value="">（不指定預設曲線）</option>'].concat(
+    state.profiles.map(
+      (p) => `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.roast_level_label)}] ${escapeHtml(p.name)}</option>`
+    )
+  );
+  sel.innerHTML = opts.join("");
+  sel.value = selectedId || "";
+}
+
+function renderGreenBeanModalTags() {
+  const cEl = $("gb-country-input");
+  if (!cEl) return;
+  const c = cEl.value.trim();
+  const p = $("gb-process-input").value.trim();
+  const f = $("gb-farm-input").value.trim();
+
+  renderTagGroup("gb-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
+    $("gb-country-input").value = val;
+    renderGreenBeanModalTags();
+  });
+  renderTagGroup("gb-process-tags", "processes", state.beanSuggestions.processes, p, (val) => {
+    $("gb-process-input").value = val;
+    renderGreenBeanModalTags();
+  });
+  renderTagGroup(
+    "gb-farm-tags",
+    "farms",
+    state.beanSuggestions.farms,
+    f,
+    (val) => {
+      $("gb-farm-input").value = toggleMultiToken($("gb-farm-input").value, val);
+      renderGreenBeanModalTags();
+    },
+    true
+  );
+}
+
+function openGreenBeanModal(existing = null) {
+  populateGreenBeanProfileSelect(existing ? existing.default_profile_id : "");
+  $("modal-gb-title").textContent = existing ? "✏️ 編輯生豆庫存" : "🌱 新增生豆庫存";
+  $("btn-gb-submit").textContent = existing ? "✓ 儲存變更" : "✓ 新增生豆";
+  $("gb-edit-id").value = existing ? String(existing.id) : "";
+  $("gb-country-input").value = existing ? (existing.bean_country || "") : "";
+  $("gb-process-input").value = existing ? (existing.bean_process || "") : "";
+  $("gb-farm-input").value = existing ? (existing.bean_farm || "") : "";
+  $("gb-initial-g").value = existing ? Math.round(existing.initial_weight_g || 990) : 990;
+  $("gb-remaining-g").value = existing ? Math.round(existing.remaining_weight_g || 0) : 990;
+  $("gb-purchase-date").value = existing ? (existing.purchase_date || "") : fmtDateKey(Date.now() / 1000);
+  $("gb-notes-input").value = existing ? (existing.notes || "") : "";
+  setTagManageMode(false);
+  $("modal-green-bean").classList.remove("hidden");
+}
+
+function renderGreenBeansView() {
+  const listEl = $("green-bean-list");
+  const statsEl = $("beans-summary-stats");
+  if (!listEl) return;
+
+  const all = state.greenBeans || [];
+  const inStock = all.filter((b) => b.in_stock);
+  const depleted = all.filter((b) => !b.in_stock);
+  const totalRem = inStock.reduce((acc, b) => acc + Number(b.remaining_weight_g || 0), 0);
+
+  if (statsEl) {
+    statsEl.innerHTML = `
+      <span class="beans-stat-pill">📦 庫存中 <b>${inStock.length}</b> 款</span>
+      <span class="beans-stat-pill">⚖️ 總剩餘 <b>${Math.round(totalRem).toLocaleString()} g</b></span>
+      <span class="beans-stat-pill">✅ 已烘完 <b>${depleted.length}</b> 款</span>
+    `;
+  }
+
+  const shown = state.greenBeanFilter === "in_stock" ? inStock : all;
+  if (!shown.length) {
+    listEl.innerHTML =
+      '<div class="card empty-state" style="grid-column:1/-1;">目前此分類下沒有生豆。<br/>點右上角「<b>＋ 新增生豆</b>」建檔，烘豆時就能直接點選並自動扣庫存！</div>';
+    return;
+  }
+
+  listEl.innerHTML = shown
+    .map((b) => {
+      const initG = Math.max(1, Number(b.initial_weight_g || 990));
+      const remG = Math.max(0, Number(b.remaining_weight_g || 0));
+      const pct = Math.max(0, Math.min(100, (remG / initG) * 100));
+      const isDepleted = !b.in_stock;
+      const isLow = !isDepleted && remG <= 350;
+      const cls = isDepleted ? "depleted" : isLow ? "low-stock" : "";
+      const estPots = remG > 0 ? Math.max(1, Math.floor(remG / 320)) : 0;
+      const prof = state.profiles.find((p) => p.id === b.default_profile_id);
+
+      const pills = [];
+      if (b.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(b.bean_country)}</span>`);
+      if (b.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(b.bean_process)}</span>`);
+      parseMultiTokens(b.bean_farm).forEach((tok) => {
+        pills.push(`<span class="tag">🏡 ${escapeHtml(tok)}</span>`);
+      });
+
+      return `
+        <div class="gb-card ${cls}" data-id="${b.id}">
+          <div class="gb-head">
+            <div class="bean-pills" style="margin:0;">${pills.join("") || '<span class="tag">未命名生豆</span>'}</div>
+            <span class="gb-stock-badge">${isDepleted ? "已用完 0g" : `剩 ${Math.round(remG)}g`}</span>
+          </div>
+          <div class="gb-bar-wrap">
+            <div class="gb-bar-track"><div class="gb-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+            <div class="gb-bar-meta">
+              <span>${Math.round(remG)}g / ${Math.round(b.initial_weight_g || 0)}g (${pct.toFixed(0)}%)</span>
+              <span>${isDepleted ? "已自動移出可選豆種" : `約可再烘 ${estPots} 鍋`}</span>
+            </div>
+          </div>
+          <div class="gb-meta-line">
+            ${prof ? `<span>📈 ${escapeHtml(prof.name)}</span>` : ""}
+            ${b.purchase_date ? `<span>📅 ${escapeHtml(b.purchase_date)}</span>` : ""}
+            ${b.notes ? `<span>📝 ${escapeHtml(b.notes)}</span>` : ""}
+          </div>
+          <div class="gb-actions">
+            ${
+              !isDepleted
+                ? `<button class="btn btn-amber btn-xs gb-select-live">🔥 選為本鍋烘豆</button>
+                   <button class="btn btn-outline btn-xs gb-add-batch">📋 加入待烘批次</button>`
+                : ""
+            }
+            <button class="btn btn-outline btn-xs gb-restock" title="補貨 +990g">＋補 990g</button>
+            <button class="btn btn-outline btn-xs gb-edit">✏️ 編輯</button>
+            <button class="btn btn-danger btn-xs gb-del" title="刪除">🗑️</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".gb-card").forEach((card) => {
+    const id = Number(card.dataset.id);
+    const bean = state.greenBeans.find((x) => x.id === id);
+    card.querySelector(".gb-select-live")?.addEventListener("click", async () => {
+      try {
+        await api(`/api/green_beans/${id}/select`, "POST", { apply_profile: true });
+        showToast(`🌱 已選取「${bean.bean_name}」為本鍋豆種（剩 ${Math.round(bean.remaining_weight_g)}g，下豆自動扣庫存）`);
+        switchView("console");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    card.querySelector(".gb-add-batch")?.addEventListener("click", async () => {
+      await loadBeanSuggestions();
+      openBatchModal({
+        id: "",
+        green_bean_id: bean.id,
+        bean_country: bean.bean_country,
+        bean_process: bean.bean_process,
+        bean_farm: bean.bean_farm,
+        green_weight_g: Math.min(320, Math.max(50, Math.round(bean.remaining_weight_g || 320))),
+        profile_id: bean.default_profile_id || "",
+        preheat_target: (state.profiles.find((p) => p.id === bean.default_profile_id)?.charge_temp) || 188,
+        notes: "",
+      });
+      $("batch-edit-id").value = "";
+      $("modal-batch-title").textContent = "📋 新增待烘批次";
+      $("btn-batch-submit").textContent = "✓ 加入排程";
+    });
+    card.querySelector(".gb-restock")?.addEventListener("click", async () => {
+      await api(`/api/green_beans/${id}/adjust`, "POST", { delta_g: 990 });
+      showToast(`📦 已為「${bean.bean_name}」補貨 +990g！`);
+      loadGreenBeans();
+    });
+    card.querySelector(".gb-edit")?.addEventListener("click", async () => {
+      await loadBeanSuggestions();
+      openGreenBeanModal(bean);
+    });
+    card.querySelector(".gb-del")?.addEventListener("click", async () => {
+      if (!confirm(`確定要刪除生豆「${bean.bean_name}」嗎？`)) return;
+      await api(`/api/green_beans/${id}`, "DELETE");
+      showToast("已刪除該生豆庫存");
+      loadGreenBeans();
     });
   });
 }
@@ -1562,6 +1831,8 @@ function switchView(viewName) {
     renderProfileDetail();
   } else if (viewName === "history") {
     loadHistory();
+  } else if (viewName === "beans") {
+    loadGreenBeans();
   }
 }
 
@@ -1768,7 +2039,8 @@ function setupBindings() {
 
   // Edit Live Batch Bean Modal
   $("btn-edit-live-bean").addEventListener("click", async () => {
-    await loadBeanSuggestions();
+    await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
+    $("bean-green-bean-id").value = state.batch_meta?.green_bean_id ? String(state.batch_meta.green_bean_id) : "";
     $("bean-country-input").value = state.batch_meta?.bean_country || "";
     $("bean-process-input").value = state.batch_meta?.bean_process || "";
     $("bean-farm-input").value = state.batch_meta?.bean_farm || "";
@@ -1776,13 +2048,70 @@ function setupBindings() {
     $("modal-bean").classList.remove("hidden");
   });
 
-  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch"].forEach((id) => {
+  $("btn-live-clear-inv")?.addEventListener("click", () => {
+    $("bean-green-bean-id").value = "";
+    renderBeanModalTags();
+  });
+  $("btn-batch-clear-inv")?.addEventListener("click", () => {
+    $("batch-green-bean-id").value = "";
+    renderBatchModalTags();
+  });
+
+  // Green Bean Management view bindings
+  $("btn-new-green-bean")?.addEventListener("click", async () => {
+    await loadBeanSuggestions();
+    openGreenBeanModal(null);
+  });
+  $("beans-filter-tabs")?.querySelectorAll(".filter-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      state.greenBeanFilter = tab.dataset.filter;
+      $("beans-filter-tabs").querySelectorAll(".filter-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      renderGreenBeansView();
+    });
+  });
+  ["gb-country-input", "gb-process-input", "gb-farm-input"].forEach((id) => {
+    $(id)?.addEventListener("input", renderGreenBeanModalTags);
+  });
+  $("gb-initial-g")?.addEventListener("input", (e) => {
+    if (!$("gb-edit-id").value) {
+      $("gb-remaining-g").value = e.target.value;
+    }
+  });
+  $("form-green-bean")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const editId = $("gb-edit-id").value.trim();
+    const payload = {
+      bean_country: $("gb-country-input").value.trim(),
+      bean_process: $("gb-process-input").value.trim(),
+      bean_farm: $("gb-farm-input").value.trim(),
+      initial_weight_g: Number($("gb-initial-g").value) || 0,
+      remaining_weight_g: Number($("gb-remaining-g").value) || 0,
+      default_profile_id: $("gb-profile-select").value,
+      purchase_date: $("gb-purchase-date").value,
+      notes: $("gb-notes-input").value.trim(),
+    };
+    try {
+      if (editId) {
+        await api(`/api/green_beans/${editId}`, "PATCH", payload);
+        showToast("✓ 已更新生豆庫存！");
+      } else {
+        await api("/api/green_beans", "POST", payload);
+        showToast("✓ 已新增生豆至庫存！");
+      }
+      $("modal-green-bean").classList.add("hidden");
+      await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch", "btn-manage-tags-gb"].forEach((id) => {
     $(id)?.addEventListener("click", () => setTagManageMode(!state.tagManageMode));
   });
 
   // Roast Batch Queue bindings
   $("btn-new-batch").addEventListener("click", async () => {
-    await loadBeanSuggestions();
+    await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
     openBatchModal(null);
   });
   $("btn-clear-done-batches").addEventListener("click", async () => {
@@ -1809,9 +2138,11 @@ function setupBindings() {
   $("form-batch").addEventListener("submit", async (e) => {
     e.preventDefault();
     const editId = $("batch-edit-id").value.trim();
+    const gbidRaw = $("batch-green-bean-id")?.value.trim();
     const profileId = $("batch-profile-select").value;
     const prof = state.profiles.find((p) => p.id === profileId);
     const payload = {
+      green_bean_id: gbidRaw ? Number(gbidRaw) : null,
       bean_country: $("batch-country-input").value.trim(),
       bean_process: $("batch-process-input").value.trim(),
       bean_farm: $("batch-farm-input").value.trim(),
@@ -1850,16 +2181,25 @@ function setupBindings() {
 
   $("form-live-bean").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const gbidRaw = $("bean-green-bean-id")?.value.trim();
+    const green_bean_id = gbidRaw ? Number(gbidRaw) : null;
     const bean_country = $("bean-country-input").value.trim();
     const bean_process = $("bean-process-input").value.trim();
     const bean_farm = $("bean-farm-input").value.trim();
     try {
-      await api("/api/settings", "POST", { bean_country, bean_process, bean_farm });
-      state.batch_meta = { ...state.batch_meta, bean_country, bean_process, bean_farm };
+      const body = { bean_country, bean_process, bean_farm };
+      if (green_bean_id) {
+        body.green_bean_id = green_bean_id;
+      } else {
+        body.clear_green_bean_id = true;
+      }
+      await api("/api/settings", "POST", body);
+      // If user chose an inventory bean that has a recommended default curve & we're not roasting, offer/auto-apply weight cap if needed
+      state.batch_meta = { ...state.batch_meta, green_bean_id, bean_country, bean_process, bean_farm };
       renderLiveBeanSummary();
       await loadBeanSuggestions();
       $("modal-bean").classList.add("hidden");
-      showToast("✓ 已更新本鍋豆種設定！");
+      showToast(green_bean_id ? "✓ 已套用庫存生豆（下豆後將自動扣庫存）" : "✓ 已更新本鍋豆種設定！");
     } catch (err) {
       showToast(err.message);
     }
@@ -1905,8 +2245,16 @@ function setupBindings() {
       const autoCool = $("chk-auto-cool").checked;
       const res = await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
       if (ev === "DROP" && res?.event?.saved_roast_id) {
-        showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
-        await loadBeanSuggestions();
+        const ded = res.event.inventory_deducted;
+        if (ded) {
+          const remTxt = ded.depleted
+            ? "已用完（0g，已自動移出可選豆種）"
+            : `剩餘 ${Math.round(ded.remaining_g)}g`;
+          showToast(`❄️ 已下豆存檔 #${res.event.saved_roast_id}！自動扣庫存 ${Math.round(ded.deducted_g)}g（${remTxt}）`);
+        } else {
+          showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
+        }
+        await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
       } else {
         showToast(`已標記事件：${btn.textContent.trim()}`);
       }

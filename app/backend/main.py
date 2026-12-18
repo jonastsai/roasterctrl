@@ -80,6 +80,8 @@ class SettingsRequest(BaseModel):
     preheat_target: Optional[float] = Field(None, ge=60.0, le=230.0)
     auto_schedule: Optional[bool] = None
     green_weight_g: Optional[float] = Field(None, ge=50.0, le=1000.0)
+    green_bean_id: Optional[int] = None
+    clear_green_bean_id: bool = False
     bean_country: Optional[str] = None
     bean_process: Optional[str] = None
     bean_farm: Optional[str] = None
@@ -224,6 +226,10 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
             await asyncio.to_thread(manager._apply_auto_schedule)
     if req.green_weight_g is not None:
         manager.batch_meta["green_weight_g"] = req.green_weight_g
+    if req.clear_green_bean_id:
+        manager.batch_meta["green_bean_id"] = None
+    elif req.green_bean_id is not None:
+        manager.batch_meta["green_bean_id"] = req.green_bean_id
     if req.bean_country is not None:
         manager.batch_meta["bean_country"] = req.bean_country.strip()
     if req.bean_process is not None:
@@ -430,6 +436,7 @@ async def set_ghost(req: GhostRequest) -> Dict[str, Any]:
 
 
 class BatchCreateRequest(BaseModel):
+    green_bean_id: Optional[int] = None
     bean_country: str = ""
     bean_process: str = ""
     bean_farm: str = ""
@@ -442,6 +449,7 @@ class BatchCreateRequest(BaseModel):
 
 
 class BatchUpdateRequest(BaseModel):
+    green_bean_id: Optional[int] = None
     bean_country: Optional[str] = None
     bean_process: Optional[str] = None
     bean_farm: Optional[str] = None
@@ -504,6 +512,7 @@ async def duplicate_batch(batch_id: int) -> Dict[str, Any]:
     if not src:
         raise HTTPException(status_code=404, detail="找不到指定的烘豆批次")
     copy_item = storage.create_batch({
+        "green_bean_id": src.get("green_bean_id"),
         "bean_country": src["bean_country"],
         "bean_process": src["bean_process"],
         "bean_farm": src["bean_farm"],
@@ -556,6 +565,106 @@ async def clear_done_batches() -> Dict[str, Any]:
     removed = storage.clear_done_batches()
     await manager.broadcast(include_samples=False)
     return {"ok": True, "removed": removed}
+
+
+# ---- Green Bean Inventory API ----
+class GreenBeanCreateRequest(BaseModel):
+    bean_country: str = ""
+    bean_process: str = ""
+    bean_farm: str = ""
+    initial_weight_g: float = Field(990.0, ge=0.0, le=50000.0)
+    remaining_weight_g: Optional[float] = Field(None, ge=0.0, le=50000.0)
+    default_profile_id: str = ""
+    purchase_date: str = ""
+    notes: str = ""
+
+
+class GreenBeanUpdateRequest(BaseModel):
+    bean_country: Optional[str] = None
+    bean_process: Optional[str] = None
+    bean_farm: Optional[str] = None
+    initial_weight_g: Optional[float] = Field(None, ge=0.0, le=50000.0)
+    remaining_weight_g: Optional[float] = Field(None, ge=0.0, le=50000.0)
+    default_profile_id: Optional[str] = None
+    purchase_date: Optional[str] = None
+    notes: Optional[str] = None
+    archived: Optional[bool] = None
+
+
+class GreenBeanAdjustRequest(BaseModel):
+    delta_g: Optional[float] = None
+    set_remaining_g: Optional[float] = Field(None, ge=0.0, le=50000.0)
+
+
+class GreenBeanSelectRequest(BaseModel):
+    apply_profile: bool = True
+
+
+@app.get("/api/green_beans")
+async def list_green_beans(in_stock_only: bool = False) -> Dict[str, Any]:
+    all_beans = storage.list_green_beans(only_in_stock=False)
+    beans = [b for b in all_beans if b["in_stock"]] if in_stock_only else all_beans
+    in_stock_cnt = sum(1 for b in all_beans if b["in_stock"])
+    total_rem_g = sum(float(b["remaining_weight_g"] or 0) for b in all_beans if b["in_stock"])
+    return {
+        "beans": beans,
+        "in_stock_count": in_stock_cnt,
+        "total_count": len(all_beans),
+        "total_remaining_g": round(total_rem_g, 1),
+    }
+
+
+@app.post("/api/green_beans")
+async def create_green_bean(req: GreenBeanCreateRequest) -> Dict[str, Any]:
+    bean = storage.create_green_bean(req.model_dump())
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "bean": bean}
+
+
+@app.patch("/api/green_beans/{bean_id}")
+async def update_green_bean(bean_id: int, req: GreenBeanUpdateRequest) -> Dict[str, Any]:
+    bean = storage.update_green_bean(bean_id, req.model_dump(exclude_none=True))
+    if not bean:
+        raise HTTPException(status_code=404, detail="找不到指定的生豆庫存")
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "bean": bean}
+
+
+@app.post("/api/green_beans/{bean_id}/adjust")
+async def adjust_green_bean(bean_id: int, req: GreenBeanAdjustRequest) -> Dict[str, Any]:
+    bean = storage.adjust_green_bean_stock(
+        bean_id,
+        delta_g=req.delta_g,
+        set_remaining_g=req.set_remaining_g,
+    )
+    if not bean:
+        raise HTTPException(status_code=404, detail="找不到指定的生豆庫存")
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "bean": bean}
+
+
+@app.post("/api/green_beans/{bean_id}/select")
+async def select_green_bean_for_live(
+    bean_id: int, req: Optional[GreenBeanSelectRequest] = None
+) -> Dict[str, Any]:
+    apply_profile = req.apply_profile if req else True
+    try:
+        snap = manager.select_green_bean(bean_id, apply_profile=apply_profile)
+        await manager.broadcast(include_samples=False)
+        return {"ok": True, "state": snap}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/green_beans/{bean_id}")
+async def delete_green_bean(bean_id: int) -> Dict[str, Any]:
+    if manager.batch_meta.get("green_bean_id") == bean_id:
+        manager.batch_meta["green_bean_id"] = None
+    ok = storage.delete_green_bean(bean_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到指定的生豆庫存")
+    await manager.broadcast(include_samples=False)
+    return {"ok": True}
 
 
 # ---- Bean Suggestions & Tag Management ----

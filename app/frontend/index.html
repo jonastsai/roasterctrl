@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261218h" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218i" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -31,6 +31,7 @@
         <button class="nav-tab" data-view="batches" role="tab">📋 烘豆批次 <span class="nav-badge hidden" id="nav-batch-count">0</span></button>
         <button class="nav-tab" data-view="profiles" role="tab">📚 烘豆曲線庫</button>
         <button class="nav-tab" data-view="history" role="tab">🗂️ 烘焙紀錄</button>
+        <button class="nav-tab" data-view="beans" role="tab">🌱 生豆管理 <span class="nav-badge nav-badge-green hidden" id="nav-beans-count">0</span></button>
       </nav>
 
       <div class="topbar-right">
@@ -215,7 +216,7 @@
               <span class="badge badge-bean">☕ 本鍋豆種</span>
               <div class="bean-pills" id="live-bean-pills" style="margin:0;"></div>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-edit-live-bean">✏️ 編輯豆種</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-edit-live-bean">🌱 選豆／編輯</button>
           </div>
 
           <!-- One-Click Next Batch Strip (appears when a pending batch is queued and ready) -->
@@ -419,6 +420,30 @@
         </div>
       </section>
     </main>
+
+    <!-- ==================== VIEW 4: GREEN BEAN INVENTORY ==================== -->
+    <main id="view-beans" class="view">
+      <section class="card batches-header">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <h2>🌱 生豆庫存管理</h2>
+            <p class="muted" style="margin:4px 0 0;">管理手邊所有生豆重量與建議曲線；烘豆選取後於「下豆 Drop」自動扣庫存，用完（0g）即自動從可選豆種移出。</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-amber" id="btn-new-green-bean">＋ 新增生豆</button>
+          </div>
+        </div>
+        <div class="beans-toolbar">
+          <div class="beans-stats" id="beans-summary-stats"></div>
+          <div class="filter-tabs" id="beans-filter-tabs" style="margin-top:0; padding-bottom:0; border:none;">
+            <button class="filter-tab active" data-filter="in_stock">📦 庫存中</button>
+            <button class="filter-tab" data-filter="all">📋 全部（含已用完）</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="green-bean-list" class="green-bean-grid"></section>
+    </main>
   </div>
 
   <!-- Add / Edit Roast Batch Modal -->
@@ -432,6 +457,15 @@
       <div class="manage-hint hidden" id="manage-hint-batch">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
       <form id="form-batch" class="form-grid">
         <input type="hidden" id="batch-edit-id" value="" />
+        <input type="hidden" id="batch-green-bean-id" value="" />
+
+        <div class="inv-quick-box">
+          <div class="inv-quick-head">
+            <span class="tp-label" style="margin:0;">🌱 從生豆庫存快速選取（僅顯示有庫存，下豆自動扣量）</span>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-batch-clear-inv">✕ 取消庫存連動</button>
+          </div>
+          <div class="inv-quick-grid" id="batch-inv-picker"></div>
+        </div>
 
         <div class="tag-picker-group">
           <div class="tp-label">🌍 1. 國家</div>
@@ -505,6 +539,15 @@
       </div>
       <div class="manage-hint hidden" id="manage-hint-bean">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
       <form id="form-live-bean" class="form-grid">
+        <input type="hidden" id="bean-green-bean-id" value="" />
+
+        <div class="inv-quick-box">
+          <div class="inv-quick-head">
+            <span class="tp-label" style="margin:0;">🌱 從生豆庫存快速選取（點選即帶入，下豆自動扣庫存）</span>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-live-clear-inv">✕ 改手動不扣庫存</button>
+          </div>
+          <div class="inv-quick-grid" id="live-inv-picker"></div>
+        </div>
         <div class="tag-picker-group">
           <div class="tp-label">🌍 1. 國家（點選標籤或於下方手動輸入）</div>
           <div class="tp-stack">
@@ -638,12 +681,84 @@
     </div>
   </div>
 
+  <!-- Add / Edit Green Bean Inventory Modal -->
+  <div id="modal-green-bean" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-green-bean"></div>
+    <div class="modal-box card modal-wide">
+      <div class="modal-head-row">
+        <h3 id="modal-gb-title">🌱 新增生豆庫存</h3>
+        <button type="button" class="btn btn-outline btn-xs tag-manage-btn" id="btn-manage-tags-gb">🗑️ 刪除舊標籤</button>
+      </div>
+      <div class="manage-hint hidden" id="manage-hint-gb">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
+      <form id="form-green-bean" class="form-grid">
+        <input type="hidden" id="gb-edit-id" value="" />
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🌍 1. 國家</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="gb-country-tags"></div>
+            <input type="text" class="tp-input-full" id="gb-country-input" placeholder="點選上方標籤或手動輸入國家" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🧪 2. 處理法</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="gb-process-tags"></div>
+            <input type="text" class="tp-input-full" id="gb-process-input" placeholder="點選上方標籤或手動輸入處理法" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🏡 3. 莊園／名稱（空白自動分隔多個標籤）</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="gb-farm-tags"></div>
+            <input type="text" class="tp-input-full" id="gb-farm-input" placeholder="例如：AA 祈安布 凱斯莊園" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <label>
+            <span>📦 購入總重 / 原始重量 (g，預設 990g)</span>
+            <input type="number" id="gb-initial-g" min="0" max="50000" step="10" value="990" />
+          </label>
+          <label>
+            <span>⚖️ 目前剩餘庫存 (g，歸 0 自動隱藏)</span>
+            <input type="number" id="gb-remaining-g" min="0" max="50000" step="10" value="990" />
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label>
+            <span>📈 預設搭配烘焙曲線（選豆時自動套用）</span>
+            <select id="gb-profile-select" class="tp-select"></select>
+          </label>
+          <label>
+            <span>📅 購入日期（選填）</span>
+            <input type="date" id="gb-purchase-date" />
+          </label>
+        </div>
+
+        <label>
+          <span>📝 生豆備註（風味、海拔、購自哪家生豆商...）</span>
+          <input type="text" id="gb-notes-input" placeholder="例如：1kg 挑完瑕疵實重 990g，適合中焙..." />
+        </label>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close="modal-green-bean">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-gb-submit">✓ 儲存生豆</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Mobile Sticky Bottom Tab Bar -->
   <nav class="mobile-bottom-nav" aria-label="手機底部導覽">
     <button class="mb-tab active" data-view="console"><span>🔥</span><b>控制</b></button>
     <button class="mb-tab" data-view="batches"><span>📋</span><b>批次</b></button>
     <button class="mb-tab" data-view="profiles"><span>📚</span><b>曲線</b></button>
     <button class="mb-tab" data-view="history"><span>🗂️</span><b>紀錄</b></button>
+    <button class="mb-tab" data-view="beans"><span>🌱</span><b>生豆</b></button>
     <button class="mb-tab" id="mb-btn-notify"><span>🔔</span><b>提醒</b></button>
   </nav>
 
@@ -698,6 +813,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261218h"></script>
+  <script src="/static/app.js?v=20261218i"></script>
 </body>
 </html>
