@@ -41,9 +41,20 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="黑武士烘豆機控制系統 (Skywalker Roaster Console)",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def disable_frontend_cache(request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/") or p in ("/manifest.json", "/sw.js"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 
 # ---- Request Schemas ----

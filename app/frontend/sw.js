@@ -1,5 +1,5 @@
 // Lightweight Service Worker for PWA standalone installability
-const CACHE_NAME = "skywalker-roaster-v1";
+const CACHE_NAME = "skywalker-roaster-v2";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

@@ -331,7 +331,7 @@ function renderLiveUI() {
   $("pct-mai").textContent = `${m.maillard_pct.toFixed(0)}%`;
   $("pct-dev").textContent = `${m.dtr_pct.toFixed(0)}%`;
 
-  // Sync weight, preheat & 3-part bean Tag Pickers when not actively typing
+  // Sync weight, preheat & compact bean pills
   const wInp = $("inp-green-weight");
   if (document.activeElement !== wInp && state.batch_meta?.green_weight_g) {
     wInp.value = state.batch_meta.green_weight_g;
@@ -340,7 +340,7 @@ function renderLiveUI() {
   if (document.activeElement !== pInp && state.preheat_target) {
     pInp.value = Math.round(state.preheat_target);
   }
-  renderLiveBeanTags();
+  renderLiveBeanSummary();
 
   // Auto-save status indicator
   const asEl = $("autosave-status");
@@ -894,7 +894,7 @@ function renderProfileDetail() {
   });
 }
 
-// ---- Tag-Based 3-Part Bean Picker (No Dropdowns!) ----
+// ---- Tag-Based 3-Part Bean Picker (Modal + Compact Summary) ----
 async function loadBeanSuggestions() {
   try {
     const data = await api("/api/beans/suggestions");
@@ -903,7 +903,6 @@ async function loadBeanSuggestions() {
       processes: data.processes || [],
       farms: data.farms || [],
     };
-    renderLiveBeanTags();
   } catch (_) {}
 }
 
@@ -926,44 +925,36 @@ function renderTagGroup(containerId, items, currentValue, onSelect) {
   });
 }
 
-function renderLiveBeanTags() {
-  const c = state.batch_meta?.bean_country || "";
-  const p = state.batch_meta?.bean_process || "";
-  const f = state.batch_meta?.bean_farm || "";
-
-  renderTagGroup("live-country-tags", state.beanSuggestions.countries, c, (val) => {
-    $("live-bean-country").value = val;
-    syncLiveBeanFields({ bean_country: val });
-  });
-  renderTagGroup("live-process-tags", state.beanSuggestions.processes, p, (val) => {
-    $("live-bean-process").value = val;
-    syncLiveBeanFields({ bean_process: val });
-  });
-  renderTagGroup("live-farm-tags", state.beanSuggestions.farms, f, (val) => {
-    $("live-bean-farm").value = val;
-    syncLiveBeanFields({ bean_farm: val });
-  });
-
-  if (document.activeElement !== $("live-bean-country")) {
-    $("live-bean-country").value = state.beanSuggestions.countries.includes(c) ? "" : c;
-  }
-  if (document.activeElement !== $("live-bean-process")) {
-    $("live-bean-process").value = state.beanSuggestions.processes.includes(p) ? "" : p;
-  }
-  if (document.activeElement !== $("live-bean-farm")) {
-    $("live-bean-farm").value = state.beanSuggestions.farms.includes(f) ? "" : f;
-  }
-
-  const summary = [c, p, f].filter(Boolean).join(" · ");
-  const sumEl = $("live-bean-summary");
-  if (sumEl) sumEl.textContent = summary || "點選標籤或輸入自訂豆種";
+function renderLiveBeanSummary() {
+  const box = $("live-bean-pills");
+  if (!box) return;
+  const m = state.batch_meta || {};
+  const pills = [];
+  if (m.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(m.bean_country)}</span>`);
+  if (m.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(m.bean_process)}</span>`);
+  if (m.bean_farm) pills.push(`<span class="tag">🏡 ${escapeHtml(m.bean_farm)}</span>`);
+  box.innerHTML = pills.length
+    ? pills.join("")
+    : '<span class="muted" style="font-size:12px;">尚未設定豆種，請點右側「✏️ 編輯豆種」</span>';
 }
 
-async function syncLiveBeanFields(partial) {
-  state.batch_meta = { ...state.batch_meta, ...partial };
-  renderLiveBeanTags();
-  await api("/api/settings", "POST", partial);
-  await loadBeanSuggestions();
+function renderBeanModalTags() {
+  const c = $("bean-country-input").value.trim();
+  const p = $("bean-process-input").value.trim();
+  const f = $("bean-farm-input").value.trim();
+
+  renderTagGroup("bean-country-tags", state.beanSuggestions.countries, c, (val) => {
+    $("bean-country-input").value = val;
+    renderBeanModalTags();
+  });
+  renderTagGroup("bean-process-tags", state.beanSuggestions.processes, p, (val) => {
+    $("bean-process-input").value = val;
+    renderBeanModalTags();
+  });
+  renderTagGroup("bean-farm-tags", state.beanSuggestions.farms, f, (val) => {
+    $("bean-farm-input").value = val;
+    renderBeanModalTags();
+  });
 }
 
 function renderModalBeanTags() {
@@ -1314,27 +1305,38 @@ function setupBindings() {
     showToast(`🔥 開始自動預熱，到達 ${target}°C 將自動停止加熱並穩溫`);
   });
 
-  // Live 3-part bean custom inputs (commit on Enter or change)
-  const bindLiveBeanInput = (inputId, fieldKey) => {
-    const el = $(inputId);
-    const commit = () => {
-      const val = el.value.trim();
-      if (val) syncLiveBeanFields({ [fieldKey]: val });
-    };
-    el.addEventListener("change", commit);
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        commit();
-        el.blur();
-      }
-    });
-  };
-  bindLiveBeanInput("live-bean-country", "bean_country");
-  bindLiveBeanInput("live-bean-process", "bean_process");
-  bindLiveBeanInput("live-bean-farm", "bean_farm");
+  // Edit Live Batch Bean Modal
+  $("btn-edit-live-bean").addEventListener("click", async () => {
+    await loadBeanSuggestions();
+    $("bean-country-input").value = state.batch_meta?.bean_country || "";
+    $("bean-process-input").value = state.batch_meta?.bean_process || "";
+    $("bean-farm-input").value = state.batch_meta?.bean_farm || "";
+    renderBeanModalTags();
+    $("modal-bean").classList.remove("hidden");
+  });
 
-  // Modal custom bean inputs update active tags live
+  ["bean-country-input", "bean-process-input", "bean-farm-input"].forEach((id) => {
+    $(id).addEventListener("input", renderBeanModalTags);
+  });
+
+  $("form-live-bean").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const bean_country = $("bean-country-input").value.trim();
+    const bean_process = $("bean-process-input").value.trim();
+    const bean_farm = $("bean-farm-input").value.trim();
+    try {
+      await api("/api/settings", "POST", { bean_country, bean_process, bean_farm });
+      state.batch_meta = { ...state.batch_meta, bean_country, bean_process, bean_farm };
+      renderLiveBeanSummary();
+      await loadBeanSuggestions();
+      $("modal-bean").classList.add("hidden");
+      showToast("✓ 已更新本鍋豆種設定！");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // History Edit Modal custom bean inputs update active tags live
   ["save-country", "save-process", "save-farm"].forEach((id) => {
     $(id).addEventListener("input", renderModalBeanTags);
   });

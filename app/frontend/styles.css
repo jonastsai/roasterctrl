@@ -283,6 +283,25 @@ html, body {
 .comm-err { color: #fb7185; font-weight: 700; }
 
 /* ---- Tag-Based 3-Part Bean Editor ---- */
+.badge-bean {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  white-space: nowrap;
+}
+.bean-summary-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+}
+.bean-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .autosave-hint {
   font-size: 12px;
   color: var(--muted);

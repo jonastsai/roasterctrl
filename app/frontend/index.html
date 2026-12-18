@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -207,36 +207,13 @@
             </div>
           </div>
 
-          <!-- 3-Part Bean Tag Editor (Placed cleanly below Roast Events) -->
-          <div class="card bean-editor-card">
-            <div class="card-header" style="margin-bottom:8px;">
-              <h3>☕ 本鍋豆種設定</h3>
-              <span class="muted" id="live-bean-summary" style="font-size:12px;">點選標籤或直接輸入自訂</span>
+          <!-- Compact 3-Part Bean Summary + Edit Button (Below Roast Events) -->
+          <div class="card bean-summary-card">
+            <div class="bean-summary-left">
+              <span class="badge badge-bean">☕ 本鍋豆種</span>
+              <div class="bean-pills" id="live-bean-pills" style="margin:0;"></div>
             </div>
-
-            <div class="tag-picker-group">
-              <div class="tp-label">🌍 國家</div>
-              <div class="tp-row">
-                <div class="tp-chips" id="live-country-tags"></div>
-                <input type="text" class="tp-input" id="live-bean-country" placeholder="+ 自訂國家" />
-              </div>
-            </div>
-
-            <div class="tag-picker-group">
-              <div class="tp-label">🧪 處理法</div>
-              <div class="tp-row">
-                <div class="tp-chips" id="live-process-tags"></div>
-                <input type="text" class="tp-input" id="live-bean-process" placeholder="+ 自訂處理法" />
-              </div>
-            </div>
-
-            <div class="tag-picker-group">
-              <div class="tp-label">🏡 莊園／名稱</div>
-              <div class="tp-row">
-                <div class="tp-chips" id="live-farm-tags"></div>
-                <input type="text" class="tp-input tp-input-wide" id="live-bean-farm" placeholder="+ 輸入莊園或豆名（會自動記住供下次點選）" />
-              </div>
-            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-edit-live-bean">✏️ 編輯豆種</button>
           </div>
         </div>
 
@@ -423,6 +400,44 @@
     </main>
   </div>
 
+  <!-- Edit Current Batch Bean Modal -->
+  <div id="modal-bean" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-bean"></div>
+    <div class="modal-box card modal-wide">
+      <h3>☕ 編輯本鍋豆種</h3>
+      <form id="form-live-bean" class="form-grid">
+        <div class="tag-picker-group">
+          <div class="tp-label">🌍 1. 國家（點選標籤或手動輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="bean-country-tags"></div>
+            <input type="text" class="tp-input" id="bean-country-input" placeholder="+ 自訂國家" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🧪 2. 處理法（點選標籤或手動輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="bean-process-tags"></div>
+            <input type="text" class="tp-input" id="bean-process-input" placeholder="+ 自訂處理法" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🏡 3. 莊園／名稱（點選過去輸入過的名稱或重新輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="bean-farm-tags"></div>
+            <input type="text" class="tp-input tp-input-wide" id="bean-farm-input" placeholder="+ 輸入莊園或豆名（儲存後會自動記住）" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close="modal-bean">取消</button>
+          <button type="submit" class="btn btn-primary">✓ 儲存豆種</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Edit Roast Modal (Tag-based 3-part Bean Editor) -->
   <div id="modal-save" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-save"></div>
@@ -566,6 +581,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261218"></script>
 </body>
 </html>
