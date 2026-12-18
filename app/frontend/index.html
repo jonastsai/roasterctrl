@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261218" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218b" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -404,29 +404,33 @@
   <div id="modal-bean" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-bean"></div>
     <div class="modal-box card modal-wide">
-      <h3>☕ 編輯本鍋豆種</h3>
+      <div class="modal-head-row">
+        <h3>☕ 編輯本鍋豆種</h3>
+        <button type="button" class="btn btn-outline btn-xs tag-manage-btn" id="btn-manage-tags-bean">🗑️ 刪除舊標籤</button>
+      </div>
+      <div class="manage-hint hidden" id="manage-hint-bean">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
       <form id="form-live-bean" class="form-grid">
         <div class="tag-picker-group">
-          <div class="tp-label">🌍 1. 國家（點選標籤或手動輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🌍 1. 國家（點選標籤或於下方手動輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="bean-country-tags"></div>
-            <input type="text" class="tp-input" id="bean-country-input" placeholder="+ 自訂國家" autocomplete="off" />
+            <input type="text" class="tp-input-full" id="bean-country-input" placeholder="點選上方標籤或手動輸入國家（儲存後下次將加入標籤）" autocomplete="off" />
           </div>
         </div>
 
         <div class="tag-picker-group">
-          <div class="tp-label">🧪 2. 處理法（點選標籤或手動輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🧪 2. 處理法（點選標籤或於下方手動輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="bean-process-tags"></div>
-            <input type="text" class="tp-input" id="bean-process-input" placeholder="+ 自訂處理法" autocomplete="off" />
+            <input type="text" class="tp-input-full" id="bean-process-input" placeholder="點選上方標籤或手動輸入處理法（儲存後下次將加入標籤）" autocomplete="off" />
           </div>
         </div>
 
         <div class="tag-picker-group">
-          <div class="tp-label">🏡 3. 莊園／名稱（點選過去輸入過的名稱或重新輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🏡 3. 莊園／名稱（點選過去儲存的標籤或於下方輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="bean-farm-tags"></div>
-            <input type="text" class="tp-input tp-input-wide" id="bean-farm-input" placeholder="+ 輸入莊園或豆名（儲存後會自動記住）" autocomplete="off" />
+            <input type="text" class="tp-input-full" id="bean-farm-input" placeholder="點選上方歷史莊園或輸入新名稱（儲存後下次將加入標籤）" autocomplete="off" />
           </div>
         </div>
 
@@ -442,31 +446,35 @@
   <div id="modal-save" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-save"></div>
     <div class="modal-box card modal-wide">
-      <h3 id="modal-save-title">✏️ 編輯烘焙紀錄與豆種</h3>
+      <div class="modal-head-row">
+        <h3 id="modal-save-title">✏️ 編輯烘焙紀錄與豆種</h3>
+        <button type="button" class="btn btn-outline btn-xs tag-manage-btn" id="btn-manage-tags-save">🗑️ 刪除舊標籤</button>
+      </div>
+      <div class="manage-hint hidden" id="manage-hint-save">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
       <form id="form-save-roast" class="form-grid">
         <input type="hidden" id="save-roast-id" value="" />
 
         <div class="tag-picker-group">
-          <div class="tp-label">🌍 1. 國家（點選或手動輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🌍 1. 國家（點選標籤或於下方手動輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="modal-country-tags"></div>
-            <input type="text" class="tp-input" id="save-country" placeholder="+ 自訂國家" />
+            <input type="text" class="tp-input-full" id="save-country" placeholder="點選上方標籤或手動輸入國家" autocomplete="off" />
           </div>
         </div>
 
         <div class="tag-picker-group">
-          <div class="tp-label">🧪 2. 處理法（點選或手動輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🧪 2. 處理法（點選標籤或於下方手動輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="modal-process-tags"></div>
-            <input type="text" class="tp-input" id="save-process" placeholder="+ 自訂處理法" />
+            <input type="text" class="tp-input-full" id="save-process" placeholder="點選上方標籤或手動輸入處理法" autocomplete="off" />
           </div>
         </div>
 
         <div class="tag-picker-group">
-          <div class="tp-label">🏡 3. 莊園／名稱（可選歷史標籤或重新輸入）</div>
-          <div class="tp-row">
+          <div class="tp-label">🏡 3. 莊園／名稱（點選歷史標籤或於下方重新輸入）</div>
+          <div class="tp-stack">
             <div class="tp-chips" id="modal-farm-tags"></div>
-            <input type="text" class="tp-input tp-input-wide" id="save-farm" placeholder="+ 輸入莊園或豆名" />
+            <input type="text" class="tp-input-full" id="save-farm" placeholder="點選上方歷史莊園或輸入新名稱" autocomplete="off" />
           </div>
         </div>
 
@@ -581,6 +589,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261218"></script>
+  <script src="/static/app.js?v=20261218b"></script>
 </body>
 </html>

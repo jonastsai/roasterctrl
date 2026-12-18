@@ -77,43 +77,79 @@ class RoastStorage:
                 if col not in existing_cols:
                     conn.execute(f"ALTER TABLE roasts ADD COLUMN {col} TEXT DEFAULT ''")
 
-    def get_bean_suggestions(self) -> Dict[str, List[str]]:
-        countries = list(DEFAULT_COUNTRIES)
-        processes = list(DEFAULT_PROCESSES)
-        farms: List[str] = []
+            # Dedicated manageable tag table (so users can cleanly add & delete tags)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bean_tags (
+                    kind TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (kind, value)
+                )
+                """
+            )
+            # Seed initial default tags once if table is empty
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM bean_tags").fetchone()["c"]
+            if cnt == 0:
+                now = time.time()
+                for idx, val in enumerate(DEFAULT_COUNTRIES):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
+                        ("countries", val, now - idx),
+                    )
+                for idx, val in enumerate(DEFAULT_PROCESSES):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
+                        ("processes", val, now - idx),
+                    )
+                # Import any existing farms/custom values already saved in roasts
+                rows = conn.execute(
+                    "SELECT bean_country, bean_process, bean_farm, created_at FROM roasts ORDER BY created_at DESC"
+                ).fetchall()
+                for r in rows:
+                    ts = float(r["created_at"] or now)
+                    for kind, col in (("countries", "bean_country"), ("processes", "bean_process"), ("farms", "bean_farm")):
+                        v = (r[col] or "").strip()
+                        if v:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
+                                (kind, v, ts),
+                            )
 
+    def add_bean_tags(self, country: str = "", process: str = "", farm: str = "") -> None:
+        now = time.time()
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT bean_country, bean_process, bean_farm
-                FROM roasts
-                ORDER BY created_at DESC
-                """
-            ).fetchall()
+            for kind, raw in (("countries", country), ("processes", process), ("farms", farm)):
+                val = (raw or "").strip()
+                if val:
+                    conn.execute(
+                        """
+                        INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at
+                        """,
+                        (kind, val, now),
+                    )
 
-            seen_c = set(countries)
-            seen_p = set(processes)
-            seen_f: set[str] = set()
+    def delete_bean_tag(self, kind: str, value: str) -> bool:
+        if kind not in ("countries", "processes", "farms"):
+            return False
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM bean_tags WHERE kind = ? AND value = ?",
+                (kind, value.strip()),
+            )
+            return cur.rowcount > 0
 
-            for r in rows:
-                c = (r["bean_country"] or "").strip()
-                p = (r["bean_process"] or "").strip()
-                f = (r["bean_farm"] or "").strip()
-                if c and c not in seen_c:
-                    countries.append(c)
-                    seen_c.add(c)
-                if p and p not in seen_p:
-                    processes.append(p)
-                    seen_p.add(p)
-                if f and f not in seen_f:
-                    farms.append(f)
-                    seen_f.add(f)
-
-        return {
-            "countries": countries,
-            "processes": processes,
-            "farms": farms,
-        }
+    def get_bean_suggestions(self) -> Dict[str, List[str]]:
+        out: Dict[str, List[str]] = {"countries": [], "processes": [], "farms": []}
+        with self._connect() as conn:
+            for kind in ("countries", "processes", "farms"):
+                rows = conn.execute(
+                    "SELECT value FROM bean_tags WHERE kind = ? ORDER BY updated_at DESC",
+                    (kind,),
+                ).fetchall()
+                out[kind] = [r["value"] for r in rows]
+        return out
 
     def save_roast(self, data: Dict[str, Any]) -> int:
         country = (data.get("bean_country") or "").strip()
@@ -154,7 +190,9 @@ class RoastStorage:
                     json.dumps(data.get("samples", []), ensure_ascii=False),
                 ),
             )
-            return int(cur.lastrowid)
+            rid = int(cur.lastrowid)
+        self.add_bean_tags(country, process, farm)
+        return rid
 
     def list_roasts(self, limit: int = 80) -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -229,12 +267,18 @@ class RoastStorage:
                     roast_id,
                 ),
             )
-            return cur.rowcount > 0
+            ok = cur.rowcount > 0
+        if ok:
+            self.add_bean_tags(country, process, farm)
+        return ok
 
     def delete_roast(self, roast_id: int) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM roasts WHERE id = ?", (roast_id,))
-            return cur.rowcount > 0
+            ok = cur.rowcount > 0
+        if ok:
+            self.add_bean_tags(country, process, farm)
+        return ok
 
     def export_artisan_alog(self, roast_id: int) -> Optional[str]:
         """Export roast as a simplified Artisan-compatible .alog dictionary format."""

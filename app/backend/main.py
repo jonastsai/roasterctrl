@@ -238,6 +238,12 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
             manager.batch_meta.get("bean_process", ""),
             manager.batch_meta.get("bean_farm", ""),
         )
+        # Persist newly saved tags so they appear next time user opens Edit Bean
+        storage.add_bean_tags(
+            country=req.bean_country or "",
+            process=req.bean_process or "",
+            farm=req.bean_farm or "",
+        )
     # If this batch was already auto-saved on Drop, keep the saved record's bean/weight synced too!
     if manager.last_saved_roast_id is not None and any(
         v is not None for v in (req.bean_country, req.bean_process, req.bean_farm, req.roast_level, req.green_weight_g)
@@ -411,14 +417,23 @@ async def set_ghost(req: GhostRequest) -> Dict[str, Any]:
     return manager.get_snapshot(include_samples=False)
 
 
-# ---- Bean Suggestions (Countries / Processes / Past Farms) ----
+# ---- Bean Suggestions & Tag Management ----
+class DeleteTagRequest(BaseModel):
+    kind: str  # "countries" | "processes" | "farms"
+    value: str
+
+
 @app.get("/api/beans/suggestions")
 async def get_bean_suggestions() -> Dict[str, Any]:
-    data = storage.get_bean_suggestions()
-    cur_farm = (manager.batch_meta.get("bean_farm") or "").strip()
-    if cur_farm and cur_farm not in data["farms"]:
-        data["farms"].insert(0, cur_farm)
-    return data
+    return storage.get_bean_suggestions()
+
+
+@app.delete("/api/beans/tags")
+async def delete_bean_tag(req: DeleteTagRequest) -> Dict[str, Any]:
+    if req.kind not in ("countries", "processes", "farms"):
+        raise HTTPException(status_code=400, detail="無效的標籤類型")
+    storage.delete_bean_tag(req.kind, req.value)
+    return {"ok": True, "suggestions": storage.get_bean_suggestions()}
 
 
 # ---- Roast History ----

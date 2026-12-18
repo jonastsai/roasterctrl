@@ -51,6 +51,7 @@ const state = {
     processes: [],
     farms: [],
   },
+  tagManageMode: false,
 };
 
 let ws = null;
@@ -906,22 +907,66 @@ async function loadBeanSuggestions() {
   } catch (_) {}
 }
 
-function renderTagGroup(containerId, items, currentValue, onSelect) {
+function setTagManageMode(on) {
+  state.tagManageMode = !!on;
+  ["btn-manage-tags-bean", "btn-manage-tags-save"].forEach((id) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.classList.toggle("managing", state.tagManageMode);
+    btn.textContent = state.tagManageMode ? "✓ 完成刪除" : "🗑️ 刪除舊標籤";
+  });
+  ["manage-hint-bean", "manage-hint-save"].forEach((id) => {
+    const h = $(id);
+    if (h) h.classList.toggle("hidden", !state.tagManageMode);
+  });
+  renderBeanModalTags();
+  renderModalBeanTags();
+}
+
+async function deleteBeanTag(kind, value) {
+  try {
+    const res = await api("/api/beans/tags", "DELETE", { kind, value });
+    if (res.suggestions) {
+      state.beanSuggestions = res.suggestions;
+    } else {
+      await loadBeanSuggestions();
+    }
+    renderBeanModalTags();
+    renderModalBeanTags();
+    showToast(`已刪除標籤：${value}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function renderTagGroup(containerId, kind, items, currentValue, onSelect) {
   const box = $(containerId);
   if (!box) return;
   const cur = (currentValue || "").trim();
   const list = [...items];
-  if (cur && !list.includes(cur)) {
-    list.push(cur);
+
+  if (!list.length) {
+    box.innerHTML = '<span class="tp-empty">尚無已儲存標籤，直接於下方輸入並儲存後即會加入</span>';
+    return;
   }
+
   box.innerHTML = list
-    .map(
-      (item) =>
-        `<button type="button" class="bean-tag-btn ${item === cur ? "active" : ""}" data-val="${escapeHtml(item)}">${escapeHtml(item)}</button>`
-    )
+    .map((item) => {
+      if (state.tagManageMode) {
+        return `<button type="button" class="bean-tag-btn deletable" data-val="${escapeHtml(item)}" title="點擊刪除此標籤">${escapeHtml(item)} ×</button>`;
+      }
+      return `<button type="button" class="bean-tag-btn ${item === cur ? "active" : ""}" data-val="${escapeHtml(item)}">${escapeHtml(item)}</button>`;
+    })
     .join("");
+
   box.querySelectorAll(".bean-tag-btn").forEach((btn) => {
-    btn.addEventListener("click", () => onSelect(btn.dataset.val));
+    btn.addEventListener("click", () => {
+      if (state.tagManageMode) {
+        deleteBeanTag(kind, btn.dataset.val);
+      } else {
+        onSelect(btn.dataset.val);
+      }
+    });
   });
 }
 
@@ -943,15 +988,15 @@ function renderBeanModalTags() {
   const p = $("bean-process-input").value.trim();
   const f = $("bean-farm-input").value.trim();
 
-  renderTagGroup("bean-country-tags", state.beanSuggestions.countries, c, (val) => {
+  renderTagGroup("bean-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
     $("bean-country-input").value = val;
     renderBeanModalTags();
   });
-  renderTagGroup("bean-process-tags", state.beanSuggestions.processes, p, (val) => {
+  renderTagGroup("bean-process-tags", "processes", state.beanSuggestions.processes, p, (val) => {
     $("bean-process-input").value = val;
     renderBeanModalTags();
   });
-  renderTagGroup("bean-farm-tags", state.beanSuggestions.farms, f, (val) => {
+  renderTagGroup("bean-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
     $("bean-farm-input").value = val;
     renderBeanModalTags();
   });
@@ -962,15 +1007,15 @@ function renderModalBeanTags() {
   const p = $("save-process").value.trim();
   const f = $("save-farm").value.trim();
 
-  renderTagGroup("modal-country-tags", state.beanSuggestions.countries, c, (val) => {
+  renderTagGroup("modal-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
     $("save-country").value = val;
     renderModalBeanTags();
   });
-  renderTagGroup("modal-process-tags", state.beanSuggestions.processes, p, (val) => {
+  renderTagGroup("modal-process-tags", "processes", state.beanSuggestions.processes, p, (val) => {
     $("save-process").value = val;
     renderModalBeanTags();
   });
-  renderTagGroup("modal-farm-tags", state.beanSuggestions.farms, f, (val) => {
+  renderTagGroup("modal-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
     $("save-farm").value = val;
     renderModalBeanTags();
   });
@@ -1054,7 +1099,7 @@ function openRoastModalForEdit(roast) {
   $("save-green-g").value = roast.green_weight_g || 350;
   $("save-roasted-g").value = roast.roasted_weight_g || 0;
   $("save-notes").value = roast.notes || "";
-  renderModalBeanTags();
+  setTagManageMode(false);
   $("modal-save").classList.remove("hidden");
 }
 
@@ -1311,8 +1356,12 @@ function setupBindings() {
     $("bean-country-input").value = state.batch_meta?.bean_country || "";
     $("bean-process-input").value = state.batch_meta?.bean_process || "";
     $("bean-farm-input").value = state.batch_meta?.bean_farm || "";
-    renderBeanModalTags();
+    setTagManageMode(false);
     $("modal-bean").classList.remove("hidden");
+  });
+
+  ["btn-manage-tags-bean", "btn-manage-tags-save"].forEach((id) => {
+    $(id).addEventListener("click", () => setTagManageMode(!state.tagManageMode));
   });
 
   ["bean-country-input", "bean-process-input", "bean-farm-input"].forEach((id) => {
