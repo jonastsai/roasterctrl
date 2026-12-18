@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261218f" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218g" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -234,10 +234,10 @@
         <!-- Hardware Controls Column -->
         <div class="controls-col">
           <!-- Heat Control -->
-          <div class="card ctrl-card ctrl-heat">
+          <div class="card ctrl-card ctrl-heat" id="card-heat">
             <div class="ctrl-head">
               <div>
-                <div class="ctrl-title">🔥 火力 Heat <span class="cmd-tag">OT1</span></div>
+                <div class="ctrl-title">🔥 火力 Heat <span class="cmd-tag">OT1</span> <span class="guard-pill hidden" id="guard-heat">🔒 防誤觸</span></div>
                 <div class="ctrl-sub">碳纖維紅外線加熱輸出</div>
               </div>
               <div class="ctrl-val heat-text"><span id="lbl-heat">0</span>%</div>
@@ -260,10 +260,10 @@
           </div>
 
           <!-- Vent Control -->
-          <div class="card ctrl-card ctrl-vent">
+          <div class="card ctrl-card ctrl-vent" id="card-vent">
             <div class="ctrl-head">
               <div>
-                <div class="ctrl-title">💨 排風／風門 Vent <span class="cmd-tag">OT2</span></div>
+                <div class="ctrl-title">💨 排風／風門 Vent <span class="cmd-tag">OT2</span> <span class="guard-pill hidden" id="guard-vent">🔒 防誤觸</span></div>
                 <div class="ctrl-sub">熱風對流與排煙控制</div>
               </div>
               <div class="ctrl-val vent-text"><span id="lbl-vent">0</span>%</div>
@@ -317,8 +317,9 @@
             </div>
           </div>
 
-          <!-- Safety Controls -->
+          <!-- Safety & Cooldown Controls -->
           <div class="card safety-card">
+            <button class="btn-cooldown" id="btn-cooldown">❄️ 全機冷卻<span>關火開風扇・降至 60°C 自動全關</span></button>
             <button class="btn-estop" id="btn-estop">🚨 緊急停止 ESTOP<span>火力歸 0 ＋ 排風 100%</span></button>
             <button class="btn-off" id="btn-off">⏻ 全機關閉 OFF<span>所有馬達與風扇歸 0</span></button>
           </div>
@@ -605,6 +606,19 @@
     </div>
   </div>
 
+  <!-- Anti-Misclick Manual Override Confirmation Modal -->
+  <div id="modal-manual-confirm" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-manual-confirm"></div>
+    <div class="modal-box card">
+      <h3>🔒 防誤觸確認：切換為手動模式？</h3>
+      <p id="manual-confirm-desc" class="muted" style="line-height:1.65; margin:6px 0 0;"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="btn-manual-cancel">取消（維持自動排程）</button>
+        <button type="button" class="btn btn-amber" id="btn-manual-apply">✓ 改為手動並套用</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Switch Mode Confirmation Modal -->
   <div id="modal-mode" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-mode"></div>
@@ -684,6 +698,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261218f"></script>
+  <script src="/static/app.js?v=20261218g"></script>
 </body>
 </html>

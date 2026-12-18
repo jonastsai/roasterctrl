@@ -234,6 +234,20 @@ html, body {
   border-color: var(--amber);
   color: #fef3c7;
 }
+.status-banner.cool {
+  background: var(--sky-dim);
+  border-color: var(--sky);
+  color: #e0f2fe;
+}
+.guard-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--amber-dim);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
 
 .ghost-controls-inline {
   display: flex;
@@ -1018,11 +1032,11 @@ html, body {
 
 .safety-card {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
   border-color: rgba(244, 63, 94, 0.4);
 }
-.btn-estop, .btn-off {
+.btn-cooldown, .btn-estop, .btn-off {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1035,7 +1049,18 @@ html, body {
   cursor: pointer;
   border: 1px solid transparent;
 }
-.btn-estop span, .btn-off span { font-size: 11px; font-weight: 500; opacity: 0.9; }
+.btn-cooldown span, .btn-estop span, .btn-off span { font-size: 11px; font-weight: 500; opacity: 0.9; }
+.btn-cooldown {
+  grid-column: 1 / -1;
+  background: rgba(14, 165, 233, 0.22);
+  border-color: var(--sky);
+  color: #e0f2fe;
+}
+.btn-cooldown:hover { background: rgba(14, 165, 233, 0.34); }
+.btn-cooldown.active {
+  background: #0284c7;
+  color: #fff;
+}
 .btn-estop {
   background: #e11d48;
   color: #fff;

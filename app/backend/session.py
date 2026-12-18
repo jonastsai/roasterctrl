@@ -58,9 +58,10 @@ class RoastSessionManager:
         self.samples: List[Dict[str, Any]] = []
         self.events: Dict[str, Dict[str, Any]] = {}
 
-        # Preheat thermostat & Auto-Schedule state
+        # Preheat thermostat, Full Cooldown & Auto-Schedule state
         self.preheat_target: float = 200.0
         self.preheat_ready: bool = False
+        self.cooldown_target: float = 60.0
         self.auto_schedule: bool = True
         self._last_applied_stage_idx: int = -1
         self._last_preheat_ctrl: tuple[int, int] = (-1, -1)
@@ -340,6 +341,23 @@ class RoastSessionManager:
         # Immediately compute and apply initial preheat heat + vent (verified with retries on HW)
         self._apply_preheat_thermostat(force=True)
         self.telemetry = self.driver.read()
+
+    def start_cooldown(self, target_temp: float = 60.0) -> Dict[str, Any]:
+        """Full Machine Cooldown: cut heat, spin drum + max vent & cooling fan, auto power_off at <= target_temp."""
+        self.cooldown_target = max(35.0, min(90.0, float(target_temp)))
+        self.auto_schedule = False
+        self.phase = "COOLDOWN"
+        self.driver.set_heat(0)
+        self.driver.set_drum(True)
+        self.driver.set_vent(100)
+        self.driver.set_cool(100)
+        self.telemetry = self.driver.read()
+        # If already at or below target temp, complete shutdown immediately
+        if self.telemetry.connected and self.telemetry.bt <= self.cooldown_target:
+            self.driver.power_off()
+            self.telemetry = self.driver.read()
+            self.phase = "IDLE"
+        return self.get_snapshot(include_samples=False)
 
     def _apply_preheat_thermostat(self, force: bool = False) -> None:
         """
@@ -689,6 +707,7 @@ class RoastSessionManager:
             "phase": self.phase,
             "preheat_target": self.preheat_target,
             "preheat_ready": self.preheat_ready,
+            "cooldown_target": self.cooldown_target,
             "auto_schedule": self.auto_schedule,
             "active_batch_id": self.active_batch_id,
             "pending_batch_count": len(pending_batches),
@@ -722,6 +741,19 @@ class RoastSessionManager:
 
                 if self.phase == "PREHEAT" and self.telemetry.connected:
                     await asyncio.to_thread(self._apply_preheat_thermostat)
+                elif self.phase == "COOLDOWN" and self.telemetry.connected:
+                    if self.telemetry.bt <= self.cooldown_target:
+                        bt_now = self.telemetry.bt
+                        await asyncio.to_thread(self.driver.power_off)
+                        self.telemetry = await asyncio.to_thread(self.driver.read)
+                        self.phase = "IDLE"
+                        asyncio.get_event_loop().run_in_executor(
+                            None,
+                            self.send_push_notification,
+                            "Cooldown Complete",
+                            f"黑武士全機冷卻完成！目前爐溫 {bt_now:.1f}°C（≤ {self.cooldown_target:.0f}°C），所有風扇與馬達已自動關閉。",
+                            "default",
+                        )
                 elif self.phase == "ROASTING":
                     self.elapsed_sec += dt_roast
                     self._bt_window.append((self.elapsed_sec, self.telemetry.bt))

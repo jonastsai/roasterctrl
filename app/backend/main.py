@@ -296,6 +296,18 @@ async def test_push(req: Optional[TestPushRequest] = None) -> Dict[str, Any]:
     return {"ok": True}
 
 
+class CooldownRequest(BaseModel):
+    target_temp: float = Field(60.0, ge=35.0, le=90.0)
+
+
+@app.post("/api/cooldown")
+async def start_cooldown(req: Optional[CooldownRequest] = None) -> Dict[str, Any]:
+    target = req.target_temp if req else 60.0
+    snap = await asyncio.to_thread(manager.start_cooldown, target)
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "state": snap}
+
+
 @app.post("/api/estop")
 async def emergency_stop() -> Dict[str, Any]:
     def _do() -> None:
@@ -316,7 +328,7 @@ async def power_off() -> Dict[str, Any]:
         manager.auto_schedule = False
         manager.driver.power_off()
         manager.telemetry = manager.driver.read()
-        if manager.phase in ("PREHEAT", "COOLING"):
+        if manager.phase in ("PREHEAT", "COOLING", "COOLDOWN"):
             manager.phase = "IDLE"
 
     await asyncio.to_thread(_do)

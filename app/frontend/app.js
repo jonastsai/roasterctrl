@@ -4,6 +4,7 @@ const state = {
   phase: "IDLE",
   preheat_target: 200,
   preheat_ready: false,
+  cooldown_target: 60,
   auto_schedule: true,
   active_batch_id: null,
   pending_batch_count: 0,
@@ -62,6 +63,8 @@ let ws = null;
 let draggingSlider = null;
 let lastNotifiedPreheat = false;
 let lastNotifiedNearDrop = false;
+let lastPhase = "IDLE";
+let pendingManualControl = null;
 let audioCtx = null;
 
 function playBeepPattern(urgent = false) {
@@ -184,6 +187,7 @@ function applyServerState(msg) {
   state.phase = msg.phase ?? state.phase;
   if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
   if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
+  if ("cooldown_target" in msg) state.cooldown_target = msg.cooldown_target;
   if ("auto_schedule" in msg) state.auto_schedule = msg.auto_schedule;
   if ("active_batch_id" in msg) state.active_batch_id = msg.active_batch_id;
   if ("pending_batch_count" in msg) state.pending_batch_count = msg.pending_batch_count || 0;
@@ -280,18 +284,34 @@ function renderLiveUI() {
   }
   lastNotifiedNearDrop = isNearDrop;
 
-  if (isPreheatReady) {
+  // Notify when Full Cooldown completes (COOLDOWN -> IDLE)
+  if (lastPhase === "COOLDOWN" && state.phase === "IDLE") {
+    speakAlert(`全機冷卻完成，爐溫已降至 ${Math.round(state.cooldown_target)} 度以下，風扇與馬達已自動關閉！`, false);
+    showToast("✅ 全機冷卻完成，所有風扇與馬達已自動關閉！");
+  }
+  lastPhase = state.phase;
+
+  if (state.phase === "COOLDOWN") {
+    stBanner.className = "status-banner cool";
+    stBanner.textContent = `❄️ 全機冷卻模式運行中：目前 ${t.bt.toFixed(1)}°C → 降至 ${Math.round(state.cooldown_target)}°C 後將自動關閉所有風扇與馬達`;
+  } else if (isPreheatReady) {
     stBanner.className = "status-banner";
     stBanner.textContent = `✅ 預熱已達目標 ${state.preheat_target}°C（已自動停止升溫並恆溫保持中）— 請倒入生豆並按下「⬇️ 入豆 Charge」`;
   } else if (state.phase === "PREHEAT") {
     stBanner.className = "status-banner warn";
-    stBanner.textContent = `🔥 自動平滑預熱中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（接近目標會自動遞減火力滑入目標溫）`;
+    stBanner.textContent = `🔥 快速預熱控溫中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（最後 5°C 自動減緩停溫）`;
   } else if (isNearDrop) {
     stBanner.className = "status-banner warn";
     stBanner.textContent = `🔔 接近曲線目標下豆溫（${state.ghost.drop_temp}°C）！請留意一爆聲與豆色，準備按「❄️ 下豆冷卻 Drop」`;
   } else {
     stBanner.className = "status-banner hidden";
   }
+
+  // Cooldown button active highlight + Anti-misclick guard indicator
+  $("btn-cooldown")?.classList.toggle("active", state.phase === "COOLDOWN");
+  const isGuarded = state.phase === "ROASTING" && state.auto_schedule;
+  $("guard-heat")?.classList.toggle("hidden", !isGuarded);
+  $("guard-vent")?.classList.toggle("hidden", !isGuarded);
 
   // Mini live readout
   $("mini-bt").textContent = `${t.bt.toFixed(1)}°C`;
@@ -318,6 +338,7 @@ function renderLiveUI() {
     PREHEAT: ["預熱中 PREHEAT", "preheat"],
     ROASTING: ["烘焙中 ROASTING", "roasting"],
     COOLING: ["冷卻中 COOLING", "cooling"],
+    COOLDOWN: ["全機冷卻 → 60°C", "cooling"],
     FINISHED: ["已完成 FINISHED", ""],
   };
   const [pLabel, pCls] = phaseMap[state.phase] || [state.phase, ""];
@@ -1438,6 +1459,26 @@ async function sendControl(payload) {
   }
 }
 
+function revertSlidersToLive() {
+  $("rng-heat").value = state.telemetry.heat;
+  $("lbl-heat").textContent = state.telemetry.heat;
+  $("rng-vent").value = state.telemetry.vent;
+  $("lbl-vent").textContent = state.telemetry.vent;
+}
+
+async function requestHeatVentControl(payload, descText) {
+  // Anti-misclick guard: while roasting in Auto-Schedule mode, always ask before switching to Manual!
+  if (state.phase === "ROASTING" && state.auto_schedule) {
+    revertSlidersToLive();
+    pendingManualControl = payload;
+    $("manual-confirm-desc").textContent =
+      `目前正由曲線自動排程控制中。你剛剛點選了「${descText}」，確定要解除自動排程並切換為手動模式嗎？`;
+    $("modal-manual-confirm").classList.remove("hidden");
+    return;
+  }
+  await sendControl(payload);
+}
+
 function bindSlider(elId, lblId, key, suffix = "") {
   const el = $(elId);
   const lbl = $(lblId);
@@ -1450,8 +1491,9 @@ function bindSlider(elId, lblId, key, suffix = "") {
     draggingSlider = null;
     const val = Number(el.value);
     const body = {};
-    body[key === "filter" ? "filter_fan" : key] = val;
-    await sendControl(body);
+    body[key] = val;
+    const labelName = key === "heat" ? `火力改為 ${val}%` : `排風改為 ${val}%`;
+    await requestHeatVentControl(body, labelName);
   };
   el.addEventListener("change", commit);
   el.addEventListener("pointerup", () => { draggingSlider = null; });
@@ -1534,17 +1576,37 @@ function setupBindings() {
       const next = Math.max(0, Math.min(100, cur + delta));
       const body = {};
       body[target] = next;
-      await sendControl(body);
+      const labelName = target === "heat" ? `火力調至 ${next}%` : `排風調至 ${next}%`;
+      await requestHeatVentControl(body, labelName);
     });
   });
 
   // Quick preset value buttons
   document.querySelectorAll(".preset-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const target = btn.dataset.target;
+      const val = Number(btn.dataset.val);
       const body = {};
-      body[btn.dataset.target] = Number(btn.dataset.val);
-      await sendControl(body);
+      body[target] = val;
+      const labelName = target === "heat" ? `火力設為 ${val}%` : `排風設為 ${val}%`;
+      await requestHeatVentControl(body, labelName);
     });
+  });
+
+  // Manual override confirmation modal buttons
+  $("btn-manual-cancel").addEventListener("click", () => {
+    pendingManualControl = null;
+    revertSlidersToLive();
+    $("modal-manual-confirm").classList.add("hidden");
+  });
+  $("btn-manual-apply").addEventListener("click", async () => {
+    const payload = pendingManualControl;
+    pendingManualControl = null;
+    $("modal-manual-confirm").classList.add("hidden");
+    if (payload) {
+      await sendControl(payload);
+      showToast("✋ 已切換為手動模式並套用設定");
+    }
   });
 
   // Auxiliary toggle switches
@@ -1564,7 +1626,16 @@ function setupBindings() {
     await sendControl({ cool: next });
   });
 
-  // Safety buttons
+  // Safety & Full Cooldown buttons
+  $("btn-cooldown").addEventListener("click", async () => {
+    const res = await api("/api/cooldown", "POST", { target_temp: 60 });
+    const phaseNow = res?.state?.phase;
+    if (phaseNow === "IDLE") {
+      showToast("✅ 目前溫度已 ≤ 60°C，已直接全機關閉！");
+    } else {
+      showToast("❄️ 已啟動全機冷卻（關火＋全開風扇，降至 60°C 將自動關閉）");
+    }
+  });
   $("btn-estop").addEventListener("click", async () => {
     await api("/api/estop", "POST");
     showToast("🚨 已執行緊急停止：火力 0% + 排風 100%");
