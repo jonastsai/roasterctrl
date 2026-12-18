@@ -5,10 +5,14 @@ const state = {
   preheat_target: 200,
   preheat_ready: false,
   auto_schedule: true,
+  active_batch_id: null,
+  pending_batch_count: 0,
+  next_pending_batch: null,
   last_saved_roast_id: null,
   ntfy_topic: "",
   sound_enabled: true,
   comm_log: [],
+  batches: [],
   telemetry: {
     connected: false,
     mode: "hardware",
@@ -181,6 +185,9 @@ function applyServerState(msg) {
   if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
   if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
   if ("auto_schedule" in msg) state.auto_schedule = msg.auto_schedule;
+  if ("active_batch_id" in msg) state.active_batch_id = msg.active_batch_id;
+  if ("pending_batch_count" in msg) state.pending_batch_count = msg.pending_batch_count || 0;
+  if ("next_pending_batch" in msg) state.next_pending_batch = msg.next_pending_batch;
   if ("last_saved_roast_id" in msg) state.last_saved_roast_id = msg.last_saved_roast_id;
   if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
   if (Array.isArray(msg.comm_log)) state.comm_log = msg.comm_log;
@@ -342,6 +349,24 @@ function renderLiveUI() {
     pInp.value = Math.round(state.preheat_target);
   }
   renderLiveBeanSummary();
+
+  // Nav pending batch badge & Next Batch quick-launch strip
+  const nbBadge = $("nav-batch-count");
+  if (nbBadge) {
+    nbBadge.textContent = String(state.pending_batch_count || 0);
+    nbBadge.classList.toggle("hidden", !(state.pending_batch_count > 0));
+  }
+  const nextCard = $("next-batch-card");
+  const nb = state.next_pending_batch;
+  if (nextCard) {
+    const canLaunchNext = nb && state.phase !== "ROASTING";
+    nextCard.classList.toggle("hidden", !canLaunchNext);
+    if (canLaunchNext) {
+      const beanTxt = [nb.bean_country, nb.bean_process, nb.bean_farm].filter(Boolean).join(" · ") || "未命名豆種";
+      const profTxt = nb.profile_name ? ` · ${nb.profile_name}` : "";
+      $("next-batch-desc").textContent = `${beanTxt} (${nb.green_weight_g}g · 入豆 ${Math.round(nb.preheat_target)}°C${profTxt})`;
+    }
+  }
 
   // Auto-save status indicator
   const asEl = $("autosave-status");
@@ -909,18 +934,19 @@ async function loadBeanSuggestions() {
 
 function setTagManageMode(on) {
   state.tagManageMode = !!on;
-  ["btn-manage-tags-bean", "btn-manage-tags-save"].forEach((id) => {
+  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch"].forEach((id) => {
     const btn = $(id);
     if (!btn) return;
     btn.classList.toggle("managing", state.tagManageMode);
     btn.textContent = state.tagManageMode ? "✓ 完成刪除" : "🗑️ 刪除舊標籤";
   });
-  ["manage-hint-bean", "manage-hint-save"].forEach((id) => {
+  ["manage-hint-bean", "manage-hint-save", "manage-hint-batch"].forEach((id) => {
     const h = $(id);
     if (h) h.classList.toggle("hidden", !state.tagManageMode);
   });
   renderBeanModalTags();
   renderModalBeanTags();
+  renderBatchModalTags();
 }
 
 async function deleteBeanTag(kind, value) {
@@ -933,6 +959,7 @@ async function deleteBeanTag(kind, value) {
     }
     renderBeanModalTags();
     renderModalBeanTags();
+    renderBatchModalTags();
     showToast(`已刪除標籤：${value}`);
   } catch (err) {
     showToast(err.message);
@@ -1025,6 +1052,176 @@ function composeBeanTitle(country, process, farm, level) {
   const main = [country, process, farm].map((s) => (s || "").trim()).filter(Boolean).join(" · ");
   if (!main) return level ? `烘焙紀錄 (${level})` : "未命名烘焙紀錄";
   return level ? `${main} (${level})` : main;
+}
+
+function renderBatchModalTags() {
+  const cEl = $("batch-country-input");
+  if (!cEl) return;
+  const c = cEl.value.trim();
+  const p = $("batch-process-input").value.trim();
+  const f = $("batch-farm-input").value.trim();
+
+  renderTagGroup("batch-country-tags", "countries", state.beanSuggestions.countries, c, (val) => {
+    $("batch-country-input").value = val;
+    renderBatchModalTags();
+  });
+  renderTagGroup("batch-process-tags", "processes", state.beanSuggestions.processes, p, (val) => {
+    $("batch-process-input").value = val;
+    renderBatchModalTags();
+  });
+  renderTagGroup("batch-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
+    $("batch-farm-input").value = val;
+    renderBatchModalTags();
+  });
+}
+
+function populateBatchProfileSelect(selectedId = "") {
+  const sel = $("batch-profile-select");
+  if (!sel) return;
+  const opts = ['<option value="">（不套用預設曲線，純手動）</option>'].concat(
+    state.profiles.map(
+      (p) => `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.roast_level_label)}] ${escapeHtml(p.name)} (入豆 ${p.charge_temp}°C)</option>`
+    )
+  );
+  sel.innerHTML = opts.join("");
+  sel.value = selectedId || (state.profiles[0]?.id || "");
+}
+
+function syncWeightPresetActive(val) {
+  document.querySelectorAll(".weight-preset").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.w) === Number(val));
+  });
+}
+
+function openBatchModal(existing = null) {
+  populateBatchProfileSelect(existing ? existing.profile_id : state.ghost?.id || state.profiles[0]?.id || "");
+  $("modal-batch-title").textContent = existing ? "✏️ 編輯烘豆批次" : "📋 新增待烘批次";
+  $("btn-batch-submit").textContent = existing ? "✓ 儲存變更" : "✓ 加入排程";
+  $("batch-edit-id").value = existing ? String(existing.id) : "";
+  $("batch-country-input").value = existing ? (existing.bean_country || "") : "";
+  $("batch-process-input").value = existing ? (existing.bean_process || "") : "";
+  $("batch-farm-input").value = existing ? (existing.bean_farm || "") : "";
+  const w = existing ? (existing.green_weight_g || 350) : 350;
+  $("batch-weight-input").value = w;
+  syncWeightPresetActive(w);
+  const selProf = state.profiles.find((p) => p.id === $("batch-profile-select").value);
+  $("batch-preheat-input").value = existing
+    ? Math.round(existing.preheat_target || 200)
+    : (selProf ? selProf.charge_temp : 200);
+  $("batch-notes-input").value = existing ? (existing.notes || "") : "";
+  setTagManageMode(false);
+  $("modal-batch").classList.remove("hidden");
+}
+
+async function loadBatches() {
+  const data = await api("/api/batches");
+  state.batches = data.batches || [];
+  renderBatchList();
+}
+
+async function launchBatch(batchId, startPreheat) {
+  try {
+    await api(`/api/batches/${batchId}/start`, "POST", { start_preheat: startPreheat });
+    showToast(startPreheat ? "🔥 已載入批次並開始自動平滑預熱！" : "📌 已載入批次參數至控制台！");
+    switchView("console");
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function renderBatchList() {
+  const box = $("batch-list");
+  if (!box) return;
+  if (!state.batches.length) {
+    box.innerHTML =
+      '<div class="card empty-state">目前還沒有排定的烘豆批次。<br/>點右上角「<b>＋ 新增待烘批次</b>」，預先選好今天要烘的豆種、重量與曲線，烘完一鍋就能一鍵開啟下一鍋！</div>';
+    return;
+  }
+
+  let pendingSeq = 0;
+  box.innerHTML = state.batches
+    .map((b) => {
+      const isPending = b.status === "pending";
+      const isActive = b.status === "active";
+      const isDone = b.status === "done";
+      if (isPending) pendingSeq += 1;
+
+      const statusBadge = isActive
+        ? '<span class="batch-status bs-active">🔥 本鍋進行中</span>'
+        : isDone
+        ? '<span class="batch-status bs-done">✅ 已完成</span>'
+        : `<span class="batch-status bs-pending">⏳ 待烘 #${pendingSeq}</span>`;
+
+      const pills = [];
+      if (b.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(b.bean_country)}</span>`);
+      if (b.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(b.bean_process)}</span>`);
+      if (b.bean_farm) pills.push(`<span class="tag">🏡 ${escapeHtml(b.bean_farm)}</span>`);
+      if (!pills.length) pills.push('<span class="tag">未命名豆種</span>');
+
+      return `
+        <div class="batch-card status-${b.status}" data-id="${b.id}">
+          <div class="batch-left">
+            <div class="batch-top">
+              ${statusBadge}
+              <div class="bean-pills" style="margin:0;">${pills.join("")}</div>
+            </div>
+            <div class="batch-meta-line">
+              <span>⚖️ <b>${b.green_weight_g}g</b></span>
+              <span>📈 ${escapeHtml(b.profile_name || "純手動模式")}</span>
+              <span>🔥 入豆 <b>${Math.round(b.preheat_target || 200)}°C</b></span>
+              ${b.notes ? `<span class="muted">📝 ${escapeHtml(b.notes)}</span>` : ""}
+            </div>
+          </div>
+          <div class="batch-actions">
+            ${
+              !isDone
+                ? `<button class="btn btn-amber btn-sm b-start-preheat">🔥 載入並預熱</button>
+                   <button class="btn btn-outline btn-sm b-start-load">📌 僅載入</button>`
+                : ""
+            }
+            ${
+              isPending
+                ? `<button class="btn btn-outline btn-xs b-up" title="往上移">↑</button>
+                   <button class="btn btn-outline btn-xs b-down" title="往下移">↓</button>`
+                : ""
+            }
+            <button class="btn btn-outline btn-xs b-dup" title="複製一鍋相同設定">📋 複製</button>
+            <button class="btn btn-outline btn-xs b-edit">✏️ 編輯</button>
+            <button class="btn btn-danger btn-xs b-del" title="刪除">🗑️</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  box.querySelectorAll(".batch-card").forEach((card) => {
+    const id = Number(card.dataset.id);
+    const batch = state.batches.find((x) => x.id === id);
+    card.querySelector(".b-start-preheat")?.addEventListener("click", () => launchBatch(id, true));
+    card.querySelector(".b-start-load")?.addEventListener("click", () => launchBatch(id, false));
+    card.querySelector(".b-up")?.addEventListener("click", async () => {
+      await api(`/api/batches/${id}/move`, "POST", { direction: "up" });
+      loadBatches();
+    });
+    card.querySelector(".b-down")?.addEventListener("click", async () => {
+      await api(`/api/batches/${id}/move`, "POST", { direction: "down" });
+      loadBatches();
+    });
+    card.querySelector(".b-dup")?.addEventListener("click", async () => {
+      await api(`/api/batches/${id}/duplicate`, "POST");
+      showToast("已複製一鍋待烘批次！");
+      loadBatches();
+    });
+    card.querySelector(".b-edit")?.addEventListener("click", async () => {
+      await loadBeanSuggestions();
+      openBatchModal(batch);
+    });
+    card.querySelector(".b-del")?.addEventListener("click", async () => {
+      await api(`/api/batches/${id}`, "DELETE");
+      showToast("已刪除該批次");
+      loadBatches();
+    });
+  });
 }
 
 // ---- History UI ----
@@ -1190,6 +1387,8 @@ function switchView(viewName) {
         interactive: true,
       })
     );
+  } else if (viewName === "batches") {
+    loadBatches();
   } else if (viewName === "profiles") {
     renderProfileDetail();
   } else if (viewName === "history") {
@@ -1360,8 +1559,72 @@ function setupBindings() {
     $("modal-bean").classList.remove("hidden");
   });
 
-  ["btn-manage-tags-bean", "btn-manage-tags-save"].forEach((id) => {
-    $(id).addEventListener("click", () => setTagManageMode(!state.tagManageMode));
+  ["btn-manage-tags-bean", "btn-manage-tags-save", "btn-manage-tags-batch"].forEach((id) => {
+    $(id)?.addEventListener("click", () => setTagManageMode(!state.tagManageMode));
+  });
+
+  // Roast Batch Queue bindings
+  $("btn-new-batch").addEventListener("click", async () => {
+    await loadBeanSuggestions();
+    openBatchModal(null);
+  });
+  $("btn-clear-done-batches").addEventListener("click", async () => {
+    const res = await api("/api/batches/clear_done", "POST");
+    showToast(res.removed ? `已清除 ${res.removed} 筆已完成批次` : "目前沒有已完成批次");
+    loadBatches();
+  });
+  ["batch-country-input", "batch-process-input", "batch-farm-input"].forEach((id) => {
+    $(id).addEventListener("input", renderBatchModalTags);
+  });
+  document.querySelectorAll(".weight-preset").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("batch-weight-input").value = btn.dataset.w;
+      syncWeightPresetActive(btn.dataset.w);
+    });
+  });
+  $("batch-weight-input").addEventListener("input", (e) => syncWeightPresetActive(e.target.value));
+  $("batch-profile-select").addEventListener("change", (e) => {
+    const prof = state.profiles.find((p) => p.id === e.target.value);
+    if (prof) {
+      $("batch-preheat-input").value = prof.charge_temp;
+    }
+  });
+  $("form-batch").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const editId = $("batch-edit-id").value.trim();
+    const profileId = $("batch-profile-select").value;
+    const prof = state.profiles.find((p) => p.id === profileId);
+    const payload = {
+      bean_country: $("batch-country-input").value.trim(),
+      bean_process: $("batch-process-input").value.trim(),
+      bean_farm: $("batch-farm-input").value.trim(),
+      green_weight_g: Number($("batch-weight-input").value) || 350,
+      profile_id: profileId,
+      profile_name: prof ? prof.name : "",
+      roast_level: prof ? prof.roast_level_label : "",
+      preheat_target: Number($("batch-preheat-input").value) || 200,
+      notes: $("batch-notes-input").value.trim(),
+    };
+    try {
+      if (editId) {
+        await api(`/api/batches/${editId}`, "PATCH", payload);
+        showToast("✓ 已更新烘豆批次！");
+      } else {
+        await api("/api/batches", "POST", payload);
+        showToast("✓ 已加入待烘批次排程！");
+      }
+      $("modal-batch").classList.add("hidden");
+      await loadBeanSuggestions();
+      await loadBatches();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("btn-next-batch-preheat").addEventListener("click", () => {
+    if (state.next_pending_batch) launchBatch(state.next_pending_batch.id, true);
+  });
+  $("btn-next-batch-load").addEventListener("click", () => {
+    if (state.next_pending_batch) launchBatch(state.next_pending_batch.id, false);
   });
 
   ["bean-country-input", "bean-process-input", "bean-farm-input"].forEach((id) => {

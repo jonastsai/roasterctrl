@@ -88,6 +88,27 @@ class RoastStorage:
                 )
                 """
             )
+            # Planned roast batch queue table (for preparing multiple roasts ahead of time)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS roast_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at REAL NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    bean_country TEXT DEFAULT '',
+                    bean_process TEXT DEFAULT '',
+                    bean_farm TEXT DEFAULT '',
+                    green_weight_g REAL DEFAULT 350,
+                    profile_id TEXT DEFAULT '',
+                    profile_name TEXT DEFAULT '',
+                    roast_level TEXT DEFAULT '',
+                    preheat_target REAL DEFAULT 200,
+                    notes TEXT DEFAULT '',
+                    roast_id INTEGER DEFAULT NULL
+                )
+                """
+            )
             # Seed initial default tags once if table is empty
             cnt = conn.execute("SELECT COUNT(*) AS c FROM bean_tags").fetchone()["c"]
             if cnt == 0:
@@ -275,10 +296,146 @@ class RoastStorage:
     def delete_roast(self, roast_id: int) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM roasts WHERE id = ?", (roast_id,))
-            ok = cur.rowcount > 0
-        if ok:
-            self.add_bean_tags(country, process, farm)
-        return ok
+            return cur.rowcount > 0
+
+    # ---- Roast Batch Queue CRUD ----
+    def list_batches(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM roast_batches
+                ORDER BY
+                    CASE status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+                    sort_order ASC,
+                    id ASC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_batch(self, batch_id: int) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM roast_batches WHERE id = ?", (batch_id,)).fetchone()
+            return dict(row) if row else None
+
+    def create_batch(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        country = (data.get("bean_country") or "").strip()
+        process = (data.get("bean_process") or "").strip()
+        farm = (data.get("bean_farm") or "").strip()
+        with self._connect() as conn:
+            max_order = conn.execute(
+                "SELECT COALESCE(MAX(sort_order), 0) AS m FROM roast_batches"
+            ).fetchone()["m"]
+            cur = conn.execute(
+                """
+                INSERT INTO roast_batches (
+                    created_at, sort_order, status,
+                    bean_country, bean_process, bean_farm,
+                    green_weight_g, profile_id, profile_name, roast_level,
+                    preheat_target, notes
+                ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    time.time(),
+                    int(max_order) + 10,
+                    country,
+                    process,
+                    farm,
+                    float(data.get("green_weight_g", 350) or 350),
+                    (data.get("profile_id") or "").strip(),
+                    (data.get("profile_name") or "").strip(),
+                    (data.get("roast_level") or "").strip(),
+                    float(data.get("preheat_target", 200) or 200),
+                    (data.get("notes") or "").strip(),
+                ),
+            )
+            bid = int(cur.lastrowid)
+        self.add_bean_tags(country, process, farm)
+        return self.get_batch(bid)  # type: ignore[return-value]
+
+    def update_batch(self, batch_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        existing = self.get_batch(batch_id)
+        if not existing:
+            return None
+        country = data["bean_country"].strip() if data.get("bean_country") is not None else existing["bean_country"]
+        process = data["bean_process"].strip() if data.get("bean_process") is not None else existing["bean_process"]
+        farm = data["bean_farm"].strip() if data.get("bean_farm") is not None else existing["bean_farm"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE roast_batches
+                SET bean_country = ?,
+                    bean_process = ?,
+                    bean_farm = ?,
+                    green_weight_g = COALESCE(?, green_weight_g),
+                    profile_id = COALESCE(?, profile_id),
+                    profile_name = COALESCE(?, profile_name),
+                    roast_level = COALESCE(?, roast_level),
+                    preheat_target = COALESCE(?, preheat_target),
+                    notes = COALESCE(?, notes),
+                    status = COALESCE(?, status),
+                    roast_id = COALESCE(?, roast_id)
+                WHERE id = ?
+                """,
+                (
+                    country,
+                    process,
+                    farm,
+                    data.get("green_weight_g"),
+                    data.get("profile_id"),
+                    data.get("profile_name"),
+                    data.get("roast_level"),
+                    data.get("preheat_target"),
+                    data.get("notes"),
+                    data.get("status"),
+                    data.get("roast_id"),
+                    batch_id,
+                ),
+            )
+        self.add_bean_tags(country, process, farm)
+        return self.get_batch(batch_id)
+
+    def set_batch_status(
+        self, batch_id: int, status: str, roast_id: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            if status == "active":
+                conn.execute(
+                    "UPDATE roast_batches SET status = 'pending' WHERE status = 'active' AND id != ?",
+                    (batch_id,),
+                )
+            conn.execute(
+                """
+                UPDATE roast_batches
+                SET status = ?, roast_id = COALESCE(?, roast_id)
+                WHERE id = ?
+                """,
+                (status, roast_id, batch_id),
+            )
+        return self.get_batch(batch_id)
+
+    def move_batch(self, batch_id: int, direction: str) -> bool:
+        pending = [b for b in self.list_batches() if b["status"] == "pending"]
+        idx = next((i for i, b in enumerate(pending) if b["id"] == batch_id), -1)
+        if idx < 0:
+            return False
+        swap_idx = idx - 1 if direction == "up" else idx + 1
+        if swap_idx < 0 or swap_idx >= len(pending):
+            return False
+        a, b = pending[idx], pending[swap_idx]
+        with self._connect() as conn:
+            conn.execute("UPDATE roast_batches SET sort_order = ? WHERE id = ?", (b["sort_order"], a["id"]))
+            conn.execute("UPDATE roast_batches SET sort_order = ? WHERE id = ?", (a["sort_order"], b["id"]))
+        return True
+
+    def delete_batch(self, batch_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM roast_batches WHERE id = ?", (batch_id,))
+            return cur.rowcount > 0
+
+    def clear_done_batches(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM roast_batches WHERE status = 'done'")
+            return cur.rowcount
 
     def export_artisan_alog(self, roast_id: int) -> Optional[str]:
         """Export roast as a simplified Artisan-compatible .alog dictionary format."""

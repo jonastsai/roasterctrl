@@ -119,6 +119,21 @@ html, body {
   color: var(--text);
   box-shadow: 0 1px 2px rgba(0,0,0,0.3);
 }
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--amber);
+  color: #111;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+}
 
 .topbar-right {
   display: flex;
@@ -414,6 +429,121 @@ html, body {
 }
 .tp-input-full:focus {
   border-color: var(--amber);
+}
+.tp-select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+/* ---- Roast Batch Queue ---- */
+.batches-header {
+  margin-bottom: 12px;
+}
+.batches-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.batch-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.batch-card.status-active {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.07);
+}
+.batch-card.status-done {
+  opacity: 0.65;
+  border-style: dashed;
+}
+.batch-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 320px;
+}
+.batch-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.batch-idx {
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--amber);
+}
+.batch-status {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.bs-pending { background: var(--sky-dim); color: #bae6fd; }
+.bs-active { background: var(--amber-dim); color: #fcd34d; }
+.bs-done { background: var(--emerald-dim); color: #6ee7b7; }
+.batch-meta-line {
+  font-size: 12.5px;
+  color: #cbd5e1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.next-batch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-left: 3px solid var(--sky);
+  background: rgba(56, 189, 248, 0.07);
+}
+.nb-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.badge-next {
+  background: var(--sky-dim);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+.nb-desc {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+.nb-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .bean-pills {
   display: flex;
@@ -1242,7 +1372,7 @@ html, body {
 
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     position: fixed;
     left: 0;
     right: 0;

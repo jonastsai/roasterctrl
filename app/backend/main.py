@@ -417,6 +417,135 @@ async def set_ghost(req: GhostRequest) -> Dict[str, Any]:
     return manager.get_snapshot(include_samples=False)
 
 
+class BatchCreateRequest(BaseModel):
+    bean_country: str = ""
+    bean_process: str = ""
+    bean_farm: str = ""
+    green_weight_g: float = Field(350.0, ge=50.0, le=1000.0)
+    profile_id: str = ""
+    profile_name: str = ""
+    roast_level: str = ""
+    preheat_target: float = Field(200.0, ge=60.0, le=230.0)
+    notes: str = ""
+
+
+class BatchUpdateRequest(BaseModel):
+    bean_country: Optional[str] = None
+    bean_process: Optional[str] = None
+    bean_farm: Optional[str] = None
+    green_weight_g: Optional[float] = Field(None, ge=50.0, le=1000.0)
+    profile_id: Optional[str] = None
+    profile_name: Optional[str] = None
+    roast_level: Optional[str] = None
+    preheat_target: Optional[float] = Field(None, ge=60.0, le=230.0)
+    notes: Optional[str] = None
+    status: Optional[str] = None
+
+
+class BatchStartRequest(BaseModel):
+    start_preheat: bool = True
+
+
+class BatchMoveRequest(BaseModel):
+    direction: str  # "up" | "down"
+
+
+# ---- Roast Batch Queue API ----
+@app.get("/api/batches")
+async def list_batches() -> Dict[str, Any]:
+    return {"batches": storage.list_batches(), "active_batch_id": manager.active_batch_id}
+
+
+@app.post("/api/batches")
+async def create_batch(req: BatchCreateRequest) -> Dict[str, Any]:
+    data = req.model_dump()
+    if data["profile_id"] and not data["profile_name"]:
+        prof = get_profile_by_id(data["profile_id"])
+        if prof:
+            data["profile_name"] = prof["name"]
+            if not data["roast_level"]:
+                data["roast_level"] = prof["roast_level_label"]
+    batch = storage.create_batch(data)
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "batch": batch}
+
+
+@app.patch("/api/batches/{batch_id}")
+async def update_batch(batch_id: int, req: BatchUpdateRequest) -> Dict[str, Any]:
+    data = req.model_dump(exclude_none=True)
+    if data.get("profile_id"):
+        prof = get_profile_by_id(data["profile_id"])
+        if prof:
+            data["profile_name"] = prof["name"]
+            if "roast_level" not in data:
+                data["roast_level"] = prof["roast_level_label"]
+    batch = storage.update_batch(batch_id, data)
+    if not batch:
+        raise HTTPException(status_code=404, detail="找不到指定的烘豆批次")
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "batch": batch}
+
+
+@app.post("/api/batches/{batch_id}/duplicate")
+async def duplicate_batch(batch_id: int) -> Dict[str, Any]:
+    src = storage.get_batch(batch_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="找不到指定的烘豆批次")
+    copy_item = storage.create_batch({
+        "bean_country": src["bean_country"],
+        "bean_process": src["bean_process"],
+        "bean_farm": src["bean_farm"],
+        "green_weight_g": src["green_weight_g"],
+        "profile_id": src["profile_id"],
+        "profile_name": src["profile_name"],
+        "roast_level": src["roast_level"],
+        "preheat_target": src["preheat_target"],
+        "notes": src["notes"],
+    })
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "batch": copy_item}
+
+
+@app.post("/api/batches/{batch_id}/move")
+async def move_batch(batch_id: int, req: BatchMoveRequest) -> Dict[str, Any]:
+    if req.direction not in ("up", "down"):
+        raise HTTPException(status_code=400, detail="方向必須為 up 或 down")
+    storage.move_batch(batch_id, req.direction)
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "batches": storage.list_batches()}
+
+
+@app.post("/api/batches/{batch_id}/start")
+async def start_batch(batch_id: int, req: Optional[BatchStartRequest] = None) -> Dict[str, Any]:
+    do_preheat = req.start_preheat if req else True
+    try:
+        snap = await asyncio.to_thread(manager.load_batch, batch_id, do_preheat)
+        await manager.broadcast(include_samples=True)
+        return {"ok": True, "state": snap}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.delete("/api/batches/{batch_id}")
+async def delete_batch(batch_id: int) -> Dict[str, Any]:
+    if manager.active_batch_id == batch_id:
+        manager.active_batch_id = None
+    ok = storage.delete_batch(batch_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到指定的烘豆批次")
+    await manager.broadcast(include_samples=False)
+    return {"ok": True}
+
+
+@app.post("/api/batches/clear_done")
+async def clear_done_batches() -> Dict[str, Any]:
+    removed = storage.clear_done_batches()
+    await manager.broadcast(include_samples=False)
+    return {"ok": True, "removed": removed}
+
+
 # ---- Bean Suggestions & Tag Management ----
 class DeleteTagRequest(BaseModel):
     kind: str  # "countries" | "processes" | "farms"

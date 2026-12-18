@@ -74,6 +74,7 @@ class RoastSessionManager:
         self._notified_near_drop: bool = False
 
         # Live metadata for current batch
+        self.active_batch_id: Optional[int] = None
         self.last_saved_roast_id: Optional[int] = None
         self.batch_meta: Dict[str, Any] = {
             "title": "",
@@ -228,6 +229,39 @@ class RoastSessionManager:
             self.preheat_target = float(roast["charge_temp"])
         self._last_applied_stage_idx = -1
         return self.ghost
+
+    def load_batch(self, batch_id: int, start_preheat: bool = False) -> Dict[str, Any]:
+        batch = self.storage.get_batch(batch_id)
+        if not batch:
+            raise ValueError("找不到指定的烘豆批次")
+        if self.phase == "ROASTING":
+            raise RuntimeError("目前正在烘焙中，請先完成下豆或重置再載入下一鍋批次")
+
+        self.reset_roast()
+        if batch.get("profile_id"):
+            self.load_preset_ghost(batch["profile_id"])
+            self.auto_schedule = True
+
+        country = (batch.get("bean_country") or "").strip()
+        process = (batch.get("bean_process") or "").strip()
+        farm = (batch.get("bean_farm") or "").strip()
+        self.batch_meta["bean_country"] = country
+        self.batch_meta["bean_process"] = process
+        self.batch_meta["bean_farm"] = farm
+        self.batch_meta["bean_name"] = compose_bean_name(country, process, farm)
+        self.batch_meta["green_weight_g"] = float(batch.get("green_weight_g") or 350)
+        if batch.get("roast_level"):
+            self.batch_meta["roast_level"] = batch["roast_level"]
+        self.batch_meta["notes"] = batch.get("notes") or ""
+        self.preheat_target = float(batch.get("preheat_target") or self.preheat_target or 200.0)
+
+        self.active_batch_id = batch_id
+        self.storage.set_batch_status(batch_id, "active")
+
+        if start_preheat:
+            self.start_preheat(target_temp=self.preheat_target)
+
+        return self.get_snapshot(include_samples=True)
 
     def clear_ghost(self) -> None:
         self.ghost = None
@@ -446,6 +480,11 @@ class RoastSessionManager:
                         "notes": self.batch_meta.get("notes", ""),
                     })
                 ev["saved_roast_id"] = self.last_saved_roast_id
+                if self.active_batch_id is not None:
+                    self.storage.set_batch_status(
+                        self.active_batch_id, "done", roast_id=self.last_saved_roast_id
+                    )
+                    self.active_batch_id = None
 
         return ev
 
@@ -652,12 +691,17 @@ class RoastSessionManager:
             if self.driver.mode == "hardware"
             else []
         )
+        batches = self.storage.list_batches()
+        pending_batches = [b for b in batches if b["status"] == "pending"]
         snap: Dict[str, Any] = {
             "type": "state",
             "phase": self.phase,
             "preheat_target": self.preheat_target,
             "preheat_ready": self.preheat_ready,
             "auto_schedule": self.auto_schedule,
+            "active_batch_id": self.active_batch_id,
+            "pending_batch_count": len(pending_batches),
+            "next_pending_batch": pending_batches[0] if pending_batches else None,
             "last_saved_roast_id": self.last_saved_roast_id,
             "ntfy_topic": self.ntfy_topic,
             "telemetry": self.telemetry.to_dict(),

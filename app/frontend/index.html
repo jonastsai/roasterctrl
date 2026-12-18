@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261218b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218c" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -28,6 +28,7 @@
 
       <nav class="main-nav" role="tablist">
         <button class="nav-tab active" data-view="console" role="tab">🔥 即時控制</button>
+        <button class="nav-tab" data-view="batches" role="tab">📋 烘豆批次 <span class="nav-badge hidden" id="nav-batch-count">0</span></button>
         <button class="nav-tab" data-view="profiles" role="tab">📚 烘豆曲線庫</button>
         <button class="nav-tab" data-view="history" role="tab">🗂️ 烘焙紀錄</button>
       </nav>
@@ -215,6 +216,18 @@
             </div>
             <button type="button" class="btn btn-outline btn-sm" id="btn-edit-live-bean">✏️ 編輯豆種</button>
           </div>
+
+          <!-- One-Click Next Batch Strip (appears when a pending batch is queued and ready) -->
+          <div class="card next-batch-card hidden" id="next-batch-card">
+            <div class="nb-info">
+              <span class="badge badge-next">⏭️ 下一鍋排程</span>
+              <div id="next-batch-desc" class="nb-desc"></div>
+            </div>
+            <div class="nb-actions">
+              <button type="button" class="btn btn-amber btn-sm" id="btn-next-batch-preheat">🔥 載入並預熱下一鍋</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-next-batch-load">📌 僅載入</button>
+            </div>
+          </div>
         </div>
 
         <!-- Hardware Controls Column -->
@@ -333,7 +346,25 @@
       </section>
     </main>
 
-    <!-- ==================== VIEW 2: PRESET PROFILES LIBRARY ==================== -->
+    <!-- ==================== VIEW 2: ROAST BATCH QUEUE ==================== -->
+    <main id="view-batches" class="view">
+      <section class="card batches-header">
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <h2>📋 今日烘豆批次排程</h2>
+            <p class="muted" style="margin:4px 0 0;">預先排好今天要烘的每一鍋豆種、重量與曲線；烘完一鍋後一鍵載入下一鍋並自動預熱，不再手忙腳亂。</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-amber" id="btn-new-batch">＋ 新增待烘批次</button>
+            <button class="btn btn-outline btn-sm" id="btn-clear-done-batches">🧹 清除已完成</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="batch-list" class="batch-list"></section>
+    </main>
+
+    <!-- ==================== VIEW 3: PRESET PROFILES LIBRARY ==================== -->
     <main id="view-profiles" class="view">
       <section class="profiles-header card">
         <div class="profiles-title-row">
@@ -398,6 +429,80 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Add / Edit Roast Batch Modal -->
+  <div id="modal-batch" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-batch"></div>
+    <div class="modal-box card modal-wide">
+      <div class="modal-head-row">
+        <h3 id="modal-batch-title">📋 新增待烘批次</h3>
+        <button type="button" class="btn btn-outline btn-xs tag-manage-btn" id="btn-manage-tags-batch">🗑️ 刪除舊標籤</button>
+      </div>
+      <div class="manage-hint hidden" id="manage-hint-batch">點選任一標籤即可刪除，完成後請點右上角「✓ 完成刪除」</div>
+      <form id="form-batch" class="form-grid">
+        <input type="hidden" id="batch-edit-id" value="" />
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🌍 1. 國家</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="batch-country-tags"></div>
+            <input type="text" class="tp-input-full" id="batch-country-input" placeholder="點選上方標籤或手動輸入國家" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🧪 2. 處理法</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="batch-process-tags"></div>
+            <input type="text" class="tp-input-full" id="batch-process-input" placeholder="點選上方標籤或手動輸入處理法" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🏡 3. 莊園／名稱</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="batch-farm-tags"></div>
+            <input type="text" class="tp-input-full" id="batch-farm-input" placeholder="點選上方歷史莊園或輸入新名稱" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">⚖️ 4. 生豆重量 (g)</div>
+          <div class="tp-stack">
+            <div class="tp-chips" id="batch-weight-chips">
+              <button type="button" class="bean-tag-btn weight-preset" data-w="250">250g</button>
+              <button type="button" class="bean-tag-btn weight-preset" data-w="300">300g</button>
+              <button type="button" class="bean-tag-btn weight-preset active" data-w="350">350g</button>
+              <button type="button" class="bean-tag-btn weight-preset" data-w="400">400g</button>
+              <button type="button" class="bean-tag-btn weight-preset" data-w="500">500g</button>
+            </div>
+            <input type="number" class="tp-input-full" id="batch-weight-input" min="50" max="1000" step="10" value="350" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <label>
+            <span>📈 5. 烘焙曲線</span>
+            <select id="batch-profile-select" class="tp-select"></select>
+          </label>
+          <label>
+            <span>🔥 入豆預熱目標溫 (°C)</span>
+            <input type="number" id="batch-preheat-input" min="60" max="230" step="1" value="200" />
+          </label>
+        </div>
+
+        <label>
+          <span>📝 本鍋備註（選填）</span>
+          <input type="text" id="batch-notes-input" placeholder="例如：這鍋想多拉長發展 10 秒 / 測試高風門..." />
+        </label>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close="modal-batch">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-batch-submit">✓ 加入排程</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Edit Current Batch Bean Modal -->
@@ -533,7 +638,8 @@
   <!-- Mobile Sticky Bottom Tab Bar -->
   <nav class="mobile-bottom-nav" aria-label="手機底部導覽">
     <button class="mb-tab active" data-view="console"><span>🔥</span><b>控制</b></button>
-    <button class="mb-tab" data-view="profiles"><span>📚</span><b>曲線庫</b></button>
+    <button class="mb-tab" data-view="batches"><span>📋</span><b>批次</b></button>
+    <button class="mb-tab" data-view="profiles"><span>📚</span><b>曲線</b></button>
     <button class="mb-tab" data-view="history"><span>🗂️</span><b>紀錄</b></button>
     <button class="mb-tab" id="mb-btn-notify"><span>🔔</span><b>提醒</b></button>
   </nav>
@@ -589,6 +695,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261218b"></script>
+  <script src="/static/app.js?v=20261218c"></script>
 </body>
 </html>
