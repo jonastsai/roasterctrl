@@ -36,7 +36,7 @@ DEFAULT_FARM_TAGS: List[str] = [
 
 
 def split_farm_tokens(raw: str) -> List[str]:
-    return [tok.strip() for tok in re.split(r"[\s,，、]+", raw or "") if tok.strip()]
+    return [tok.strip() for tok in re.split(r"[\s,，、·]+", raw or "") if tok.strip()]
 
 
 def compose_bean_name(country: str, process: str, farm: str, fallback: str = "") -> str:
@@ -180,6 +180,36 @@ class RoastStorage:
                     )
                 conn.execute(
                     "INSERT INTO app_flags (key, value) VALUES ('farm_presets_v1', '1')"
+                )
+
+            # One-time cleanup: split any previously saved multi-word farm tags (e.g. "藝妓 卡麥祈")
+            # on whitespace into individual selectable tags
+            split_done = conn.execute(
+                "SELECT 1 FROM app_flags WHERE key = 'split_farm_spaces_v1'"
+            ).fetchone()
+            if not split_done:
+                farm_rows = conn.execute(
+                    "SELECT value, updated_at FROM bean_tags WHERE kind = 'farms'"
+                ).fetchall()
+                for row in farm_rows:
+                    val = row["value"] or ""
+                    toks = split_farm_tokens(val)
+                    if len(toks) > 1:
+                        conn.execute(
+                            "DELETE FROM bean_tags WHERE kind = 'farms' AND value = ?",
+                            (val,),
+                        )
+                        ts = float(row["updated_at"] or now)
+                        for idx, tok in enumerate(toks):
+                            conn.execute(
+                                """
+                                INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)
+                                ON CONFLICT(kind, value) DO UPDATE SET updated_at = MAX(updated_at, excluded.updated_at)
+                                """,
+                                ("farms", tok, ts + idx * 0.001),
+                            )
+                conn.execute(
+                    "INSERT INTO app_flags (key, value) VALUES ('split_farm_spaces_v1', '1')"
                 )
 
     def add_bean_tags(self, country: str = "", process: str = "", farm: str = "") -> None:

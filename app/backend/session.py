@@ -66,6 +66,7 @@ class RoastSessionManager:
         self._last_applied_stage_idx: int = -1
         self._last_preheat_ctrl: tuple[int, int] = (-1, -1)
         self._last_preheat_adj_wall: float = 0.0
+        self._preheat_integral: float = 0.0
 
         # Optional ntfy.sh mobile push notification topic (persisted next to DB)
         self._prefs_path: Path = storage.db_path.parent / "prefs.json"
@@ -322,6 +323,7 @@ class RoastSessionManager:
         self.preheat_ready = False
         self._last_preheat_ctrl = (-1, -1)
         self._last_preheat_adj_wall = 0.0
+        self._preheat_integral = 0.0
         self._notified_preheat = False
         self._notified_near_fc = False
         self._notified_near_drop = False
@@ -336,6 +338,7 @@ class RoastSessionManager:
         self._notified_preheat = False
         self._last_preheat_ctrl = (-1, -1)
         self._last_preheat_adj_wall = 0.0
+        self._preheat_integral = 0.0
         # Never turn off COOL fan automatically — previous batch may still be cooling!
         self.driver.set_drum(True)
         # Immediately compute and apply initial preheat heat + vent (verified with retries on HW)
@@ -359,49 +362,97 @@ class RoastSessionManager:
             self.phase = "IDLE"
         return self.get_snapshot(include_samples=False)
 
+    def _compute_preheat_ror(self) -> float:
+        """Responsive 10s linear slope (°C/min) for predictive preheat braking (allows fast empty-drum rates)."""
+        if len(self._bt_window) < 3:
+            return 0.0
+        t_latest = self._bt_window[-1][0]
+        pts = [(t, bt) for (t, bt) in self._bt_window if t_latest - t <= 10.0]
+        if len(pts) < 3 or (pts[-1][0] - pts[0][0]) < 2.0:
+            return 0.0
+        n = len(pts)
+        mean_t = sum(p[0] for p in pts) / n
+        mean_y = sum(p[1] for p in pts) / n
+        num = sum((p[0] - mean_t) * (p[1] - mean_y) for p in pts)
+        den = sum((p[0] - mean_t) ** 2 for p in pts)
+        if den <= 1e-6:
+            return 0.0
+        return max(-35.0, min(65.0, (num / den) * 60.0))
+
     def _apply_preheat_thermostat(self, force: bool = False) -> None:
         """
-        Fast Preheat with Last-5°C Smooth Landing:
-        - Keeps full fast heating (90%) until within ~6°C of target so preheating never drags.
-        - Begins tapering heat only in the final ~5°C (45% -> 20% -> 0% at target).
-        - Stops heating immediately at target and gently vents (45%) if > target + 2.5°C.
+        Predictive Thermal-Inertia PD Preheat Controller (Zero-Overshoot Fast Approach):
+        - Predicts where BT will coast to given current heating momentum:
+            bt_pred = bt + max(0, ror) * LEAD_MIN  (LEAD_MIN = 0.42 min ≈ 25s IR+drum inertia)
+        - Sprints at 90% heat while far away, then smoothly feathers heat down based on
+          predicted remaining error (pred_err = target - bt_pred) BEFORE overshooting.
+        - Cuts heat to 0% immediately when momentum alone reaches target, and gently boosts
+          vent if BT overshoots or approaches way too hot.
+        - Holds steady right around target with minimal ±1°C ripple.
         """
         now = time.monotonic()
-        if not force and (now - self._last_preheat_adj_wall) < 2.0:
+        if not force and (now - self._last_preheat_adj_wall) < 2.2:
             return
+        dt_ctrl = min(5.0, max(1.0, now - self._last_preheat_adj_wall)) if self._last_preheat_adj_wall > 0 else 2.2
+        self._last_preheat_adj_wall = now
 
         bt = self.telemetry.bt
-        err = self.preheat_target - bt
+        target = self.preheat_target
+        err = target - bt
+        ror = self._compute_preheat_ror()
 
-        if bt >= self.preheat_target - 1.5:
+        if bt >= target - 1.5:
             self.preheat_ready = True
             if not self._notified_preheat:
                 self._notified_preheat = True
                 self.send_push_notification(
                     "Preheat Ready",
-                    f"黑武士已預熱至 {bt:.1f}°C（目標 {self.preheat_target:.0f}°C），已停止加熱並穩溫中，可以入豆！",
+                    f"黑武士已預熱至 {bt:.1f}°C（目標 {target:.0f}°C），已自動煞車穩溫中，可以入豆！",
                 )
 
-        if err > 6.0:
-            heat, vent = 90, 15
-        elif err > 3.0:
-            heat, vent = 45, 15
-        elif err > 0.5:
-            heat, vent = 20, 15
-        elif err >= -2.5:
+        # Predictive coast temperature (25s lead for 1000W carbon-fiber IR + drum thermal lag)
+        lead_min = 0.42
+        bt_pred = bt + max(0.0, ror) * lead_min
+        pred_err = target - bt_pred
+
+        # Conditional anti-windup integral: only integrates near target to eliminate steady-state offset
+        if abs(err) <= 10.0 and abs(ror) <= 12.0:
+            self._preheat_integral = max(-15.0, min(25.0, self._preheat_integral + err * dt_ctrl * 0.10))
+        elif err > 15.0:
+            self._preheat_integral = 0.0
+
+        # Estimated steady-state hold power for empty drum at V=15% (~18% around 185°C)
+        h_hold = max(12.0, min(26.0, (target - 55.0) * 0.14))
+
+        if err <= -2.0:
+            # Already above target by >= 2°C: cut heat and use proportional vent cooling
+            heat = 0
+            vent = min(80, int(round((25.0 + (-err) * 12.0) / 5.0) * 5))
+        elif err <= -0.3:
+            # Slightly above target: zero heat, mild vent
+            heat, vent = 0, 20
+        elif pred_err <= -2.5:
+            # Still below target, but heating momentum is way too high -> early air brake!
+            heat, vent = 0, 30
+        elif pred_err <= 0.0 or (err <= 0.6 and ror > 1.8):
+            # Momentum alone will land BT on target -> cut heat and coast in smoothly
             heat, vent = 0, 15
         else:
-            heat, vent = 0, 45
+            # Controlled PID approach on predicted error: fast when far, gentle near target
+            raw_heat = h_hold + self._preheat_integral + pred_err * 3.4
+            heat = int(round(max(10.0, min(90.0, raw_heat)) / 5.0) * 5)
+            vent = 15
 
-        # Apply only when changed (or forced at preheat start)
+        # Apply only when changed meaningfully (or forced at preheat start) to avoid bus spam
         cur_h, cur_v = self._last_preheat_ctrl
-        if force or heat != cur_h or vent != cur_v:
-            if force or heat != cur_h or self.telemetry.heat != heat:
+        heat_changed = force or (heat == 0 and cur_h != 0) or (heat != 0 and cur_h == 0) or abs(heat - cur_h) >= 5
+        vent_changed = force or abs(vent - cur_v) >= 5
+        if heat_changed or vent_changed:
+            if force or (heat_changed and self.telemetry.heat != heat):
                 self.driver.set_heat(heat)
-            if force or vent != cur_v or self.telemetry.vent != vent:
+            if force or (vent_changed and self.telemetry.vent != vent):
                 self.driver.set_vent(vent)
             self._last_preheat_ctrl = (heat, vent)
-            self._last_preheat_adj_wall = now
 
     def _apply_auto_schedule(self) -> None:
         """If Auto-Schedule is enabled during ROASTING, automatically apply preset heat/vent stages."""
@@ -740,8 +791,19 @@ class RoastSessionManager:
                 dt_roast = min(wall_dt, 2.0) * sim_mult
 
                 if self.phase == "PREHEAT" and self.telemetry.connected:
+                    # Track live BT slope during PREHEAT for predictive PD braking & KPI display
+                    t_ref = time.monotonic() * sim_mult
+                    self._bt_window.append((t_ref, self.telemetry.bt))
+                    cutoff = t_ref - 20.0
+                    self._bt_window = [p for p in self._bt_window if p[0] >= cutoff]
+                    self._current_ror = self._compute_ror()
                     await asyncio.to_thread(self._apply_preheat_thermostat)
                 elif self.phase == "COOLDOWN" and self.telemetry.connected:
+                    t_ref = time.monotonic() * sim_mult
+                    self._bt_window.append((t_ref, self.telemetry.bt))
+                    cutoff = t_ref - 20.0
+                    self._bt_window = [p for p in self._bt_window if p[0] >= cutoff]
+                    self._current_ror = self._compute_ror()
                     if self.telemetry.bt <= self.cooldown_target:
                         bt_now = self.telemetry.bt
                         await asyncio.to_thread(self.driver.power_off)

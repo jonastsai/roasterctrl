@@ -49,7 +49,10 @@ const state = {
   filterLevel: "all",
   filterTrait: "all",
   history: [],
+  historySeqMap: {},
   selectedHistoryId: null,
+  selectedHistoryRoast: null,
+  historyHoverX: null,
   hoverX: null,
   beanSuggestions: {
     countries: [],
@@ -124,6 +127,25 @@ function fmtTime(sec) {
 function fmtDate(ts) {
   const d = new Date(ts * 1000);
   return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function fmtDateKey(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function fmtClock(ts) {
+  const d = new Date(ts * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function fmtDateGroupLabel(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const wdays = ["日", "一", "二", "三", "四", "五", "六"];
+  const todayKey = fmtDateKey(Date.now() / 1000);
+  const tag = dateKey === todayKey ? " · 今日" : "";
+  return `${dateKey}（週${wdays[dt.getDay()]}${tag}）`;
 }
 
 function escapeHtml(str) {
@@ -299,7 +321,7 @@ function renderLiveUI() {
     stBanner.textContent = `✅ 預熱已達目標 ${state.preheat_target}°C（已自動停止升溫並恆溫保持中）— 請倒入生豆並按下「⬇️ 入豆 Charge」`;
   } else if (state.phase === "PREHEAT") {
     stBanner.className = "status-banner warn";
-    stBanner.textContent = `🔥 快速預熱控溫中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（最後 5°C 自動減緩停溫）`;
+    stBanner.textContent = `🔥 智慧預測預熱中：目前 ${t.bt.toFixed(1)}°C → 目標 ${state.preheat_target}°C（依升溫慣性自動提前煞車防超溫）`;
   } else if (isNearDrop) {
     stBanner.className = "status-banner warn";
     stBanner.textContent = `🔔 接近曲線目標下豆溫（${state.ghost.drop_temp}°C）！請留意一爆聲與豆色，準備按「❄️ 下豆冷卻 Drop」`;
@@ -758,8 +780,29 @@ function drawRoastChart(canvas, opts) {
     const parts = [`時間 ${fmtTime(tHover)}`];
     if (sp) parts.push(`BT ${sp.bt}°C`, `RoR ${sp.ror}`, `火力 ${sp.heat}%`, `排風 ${sp.vent}%`);
     if (gp) parts.push(`參考 ${gp.bt}°C`);
-    $("chart-hover").textContent = parts.join(" · ");
+    const readoutEl = $(opts.hoverReadoutId || "chart-hover");
+    if (readoutEl) readoutEl.textContent = parts.join(" · ");
   }
+}
+
+function renderChartLegendBar(readoutId = "", includeGhost = false) {
+  return `
+    <div class="chart-legend-box">
+      <div class="chart-legend">
+        <span class="leg"><i class="dot dot-bt"></i>豆溫 BT (°C・左軸)</span>
+        <span class="leg"><i class="dot dot-ror"></i>升溫率 RoR (°C/m・右軸)</span>
+        ${includeGhost ? '<span class="leg"><i class="dot dot-ghost"></i>參考曲線</span>' : ""}
+        <span class="leg"><i class="dot dot-heat"></i>火力 Heat (%)</span>
+        <span class="leg"><i class="dot dot-vent"></i>排風 Vent (%)</span>
+        <span class="leg"><i class="dot dot-de"></i>150°C / 轉黃 DE</span>
+        <span class="leg"><i class="dot dot-fc"></i>197°C / 一爆 FCs</span>
+        <span class="leg"><i class="dot dot-fcr"></i>一爆密集 FCr</span>
+        <span class="leg"><i class="dot dot-tp"></i>回溫點 TP</span>
+        <span class="leg"><i class="dot dot-drop"></i>下豆 Drop</span>
+      </div>
+      ${readoutId ? `<div class="chart-hover-readout" id="${readoutId}">滑鼠移至曲線可查看各時間點數值</div>` : ""}
+    </div>
+  `;
 }
 
 // ---- Profiles Library UI ----
@@ -849,6 +892,7 @@ function renderProfileDetail() {
       </button>
     </div>
 
+    ${renderChartLegendBar("", false)}
     <div class="pd-preview-wrap">
       <canvas id="profile-preview-canvas"></canvas>
     </div>
@@ -983,7 +1027,7 @@ async function deleteBeanTag(kind, value) {
 
 function parseMultiTokens(str) {
   return String(str || "")
-    .split(/[\s,，、]+/)
+    .split(/[\s,，、·]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -1038,7 +1082,9 @@ function renderLiveBeanSummary() {
   const pills = [];
   if (m.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(m.bean_country)}</span>`);
   if (m.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(m.bean_process)}</span>`);
-  if (m.bean_farm) pills.push(`<span class="tag">🏡 ${escapeHtml(m.bean_farm)}</span>`);
+  parseMultiTokens(m.bean_farm).forEach((tok) => {
+    pills.push(`<span class="tag">🏡 ${escapeHtml(tok)}</span>`);
+  });
   box.innerHTML = pills.length
     ? pills.join("")
     : '<span class="muted" style="font-size:12px;">尚未設定豆種，請點右側「✏️ 編輯豆種」</span>';
@@ -1210,7 +1256,9 @@ function renderBatchList() {
       const pills = [];
       if (b.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(b.bean_country)}</span>`);
       if (b.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(b.bean_process)}</span>`);
-      if (b.bean_farm) pills.push(`<span class="tag">🏡 ${escapeHtml(b.bean_farm)}</span>`);
+      parseMultiTokens(b.bean_farm).forEach((tok) => {
+        pills.push(`<span class="tag">🏡 ${escapeHtml(tok)}</span>`);
+      });
       if (!pills.length) pills.push('<span class="tag">未命名豆種</span>');
 
       return `
@@ -1290,7 +1338,9 @@ function renderBeanPills(r) {
   const pills = [];
   if (r.bean_country) pills.push(`<span class="tag">🌍 ${escapeHtml(r.bean_country)}</span>`);
   if (r.bean_process) pills.push(`<span class="tag">🧪 ${escapeHtml(r.bean_process)}</span>`);
-  if (r.bean_farm) pills.push(`<span class="tag">🏡 ${escapeHtml(r.bean_farm)}</span>`);
+  parseMultiTokens(r.bean_farm).forEach((tok) => {
+    pills.push(`<span class="tag">🏡 ${escapeHtml(tok)}</span>`);
+  });
   if (r.roast_level) pills.push(`<span class="tag tag-roast tag-medium">${escapeHtml(r.roast_level)}</span>`);
   if (!pills.length && r.bean_name) pills.push(`<span class="tag">${escapeHtml(r.bean_name)}</span>`);
   return `<div class="bean-pills">${pills.join("")}</div>`;
@@ -1299,30 +1349,70 @@ function renderBeanPills(r) {
 function renderHistoryList() {
   const listEl = $("history-list");
   if (!state.history.length) {
-    listEl.innerHTML = '<div class="empty-state">尚未有儲存的烘焙紀錄。完成模擬或實機烘焙後，按「💾 儲存這次烘焙紀錄」即可建檔。</div>';
+    listEl.innerHTML = '<div class="empty-state">尚未有儲存的烘焙紀錄。完成模擬或實機烘焙後，按下「❄️ 下豆冷卻 Drop」即會自動存檔。</div>';
     $("history-detail").innerHTML = '<div class="empty-state">暫無紀錄</div>';
     return;
   }
-  listEl.innerHTML = state.history
-    .map((r) => {
-      const loss =
-        r.green_weight_g > 0 && r.roasted_weight_g > 0
-          ? `失重 ${(((r.green_weight_g - r.roasted_weight_g) / r.green_weight_g) * 100).toFixed(1)}%`
-          : "";
+
+  // Group roasts by local date (newest date group first),
+  // and within each day number & sort chronologically (#1, #2, #3...)
+  const groups = new Map();
+  for (const r of state.history) {
+    const dk = fmtDateKey(r.created_at);
+    if (!groups.has(dk)) groups.set(dk, []);
+    groups.get(dk).push(r);
+  }
+  const sortedDates = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
+  state.historySeqMap = {};
+
+  let defaultId = null;
+  listEl.innerHTML = sortedDates
+    .map((dateKey, gIdx) => {
+      const dayItems = groups
+        .get(dateKey)
+        .slice()
+        .sort((a, b) => (a.created_at - b.created_at) || (a.id - b.id));
+      const dayTotal = dayItems.length;
+      if (gIdx === 0 && dayItems.length) {
+        defaultId = dayItems[dayItems.length - 1].id;
+      }
+      const cardsHtml = dayItems
+        .map((r, idx) => {
+          const daySeq = idx + 1;
+          state.historySeqMap[r.id] = { dateKey, daySeq, dayTotal };
+          const loss =
+            r.green_weight_g > 0 && r.roasted_weight_g > 0
+              ? `失重 ${(((r.green_weight_g - r.roasted_weight_g) / r.green_weight_g) * 100).toFixed(1)}%`
+              : "";
+          return `
+            <div class="history-item ${r.id === state.selectedHistoryId ? "selected" : ""}" data-id="${r.id}">
+              <div class="pi-top">
+                <div class="hist-title-row">
+                  <span class="hist-seq">#${daySeq}</span>
+                  <strong>${escapeHtml(r.title)}</strong>
+                </div>
+                <span class="badge ${r.mode === "simulator" ? "badge-sim" : "badge-featured"}">${r.mode === "simulator" ? "SIM" : "實機"}</span>
+              </div>
+              <div class="muted" style="font-size:11px;margin:2px 0 4px;">🕒 ${fmtClock(r.created_at)}（當日第 ${daySeq} 鍋）</div>
+              ${renderBeanPills(r)}
+              <div class="pi-stats">
+                <span>時長 ${fmtTime(r.duration_sec)}</span>
+                <span>入 ${r.charge_temp}° → 下 ${r.drop_temp}°</span>
+                <span>DTR ${Number(r.dtr_pct || 0).toFixed(1)}%</span>
+                ${loss ? `<span>${loss}</span>` : ""}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
       return `
-        <div class="history-item ${r.id === state.selectedHistoryId ? "selected" : ""}" data-id="${r.id}">
-          <div class="pi-top">
-            <strong>${escapeHtml(r.title)}</strong>
-            <span class="badge ${r.mode === "simulator" ? "badge-sim" : "badge-featured"}">${r.mode === "simulator" ? "SIM" : "實機"}</span>
+        <div class="history-date-group">
+          <div class="history-date-header">
+            <span>📅 ${escapeHtml(fmtDateGroupLabel(dateKey))}</span>
+            <span class="history-date-count">共 ${dayTotal} 鍋</span>
           </div>
-          <div class="muted" style="font-size:11px;margin:2px 0 4px;">${fmtDate(r.created_at)}</div>
-          ${renderBeanPills(r)}
-          <div class="pi-stats">
-            <span>時長 ${fmtTime(r.duration_sec)}</span>
-            <span>入 ${r.charge_temp}° → 下 ${r.drop_temp}°</span>
-            <span>DTR ${Number(r.dtr_pct || 0).toFixed(1)}%</span>
-            ${loss ? `<span>${loss}</span>` : ""}
-          </div>
+          <div class="history-date-items">${cardsHtml}</div>
         </div>
       `;
     })
@@ -1334,8 +1424,8 @@ function renderHistoryList() {
 
   if (state.selectedHistoryId && state.history.some((r) => r.id === state.selectedHistoryId)) {
     selectHistoryItem(state.selectedHistoryId);
-  } else {
-    selectHistoryItem(state.history[0].id);
+  } else if (defaultId !== null) {
+    selectHistoryItem(defaultId);
   }
 }
 
@@ -1357,10 +1447,15 @@ function openRoastModalForEdit(roast) {
 
 async function selectHistoryItem(id) {
   state.selectedHistoryId = id;
+  state.historyHoverX = null;
   document.querySelectorAll(".history-item").forEach((el) => {
     el.classList.toggle("selected", Number(el.dataset.id) === id);
   });
   const roast = await api(`/api/roasts/${id}`);
+  state.selectedHistoryRoast = roast;
+  const seqInfo = state.historySeqMap[id];
+  const seqPrefix = seqInfo ? `<span class="hist-seq hist-seq-lg">#${seqInfo.daySeq}</span>` : "";
+  const seqMeta = seqInfo ? `${seqInfo.dateKey} 第 ${seqInfo.daySeq} 鍋 · ${fmtClock(roast.created_at)}` : fmtDate(roast.created_at);
   const loss =
     roast.green_weight_g > 0 && roast.roasted_weight_g > 0
       ? `${(((roast.green_weight_g - roast.roasted_weight_g) / roast.green_weight_g) * 100).toFixed(1)}%`
@@ -1369,8 +1464,8 @@ async function selectHistoryItem(id) {
   $("history-detail").innerHTML = `
     <div class="pd-header">
       <div>
-        <h3>${escapeHtml(roast.title)}</h3>
-        <div class="muted">${fmtDate(roast.created_at)}</div>
+        <div class="hist-title-row">${seqPrefix}<h3>${escapeHtml(roast.title)}</h3></div>
+        <div class="muted" style="margin-top:2px;">📅 ${escapeHtml(seqMeta)}</div>
         ${renderBeanPills(roast)}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1380,6 +1475,7 @@ async function selectHistoryItem(id) {
         <button class="btn btn-danger btn-sm" id="btn-hist-del">刪除</button>
       </div>
     </div>
+    ${renderChartLegendBar("history-chart-hover", false)}
     <div class="pd-preview-wrap">
       <canvas id="history-preview-canvas"></canvas>
     </div>
@@ -1397,14 +1493,32 @@ async function selectHistoryItem(id) {
     </div>
   `;
 
-  requestAnimationFrame(() => {
+  const redrawHistChart = () => {
     drawRoastChart($("history-preview-canvas"), {
       samples: roast.samples || [],
       ghost: null,
       events: roast.events || {},
-      interactive: false,
+      hoverX: state.historyHoverX,
+      hoverReadoutId: "history-chart-hover",
+      interactive: true,
     });
-  });
+  };
+  requestAnimationFrame(redrawHistChart);
+
+  const histCanvas = $("history-preview-canvas");
+  if (histCanvas) {
+    histCanvas.addEventListener("mousemove", (e) => {
+      const r = histCanvas.getBoundingClientRect();
+      state.historyHoverX = e.clientX - r.left;
+      redrawHistChart();
+    });
+    histCanvas.addEventListener("mouseleave", () => {
+      state.historyHoverX = null;
+      const el = $("history-chart-hover");
+      if (el) el.textContent = "滑鼠移至曲線可查看各時間點數值";
+      redrawHistChart();
+    });
+  }
 
   $("btn-hist-edit").addEventListener("click", async () => {
     await loadBeanSuggestions();
