@@ -443,6 +443,7 @@ class RoastSessionManager:
             "TP": "回溫點 TP",
             "DRY_END": "轉黃 DE",
             "FC_START": "一爆開始 FCs",
+            "FC_ROLLING": "一爆密集 FCr",
             "FC_END": "一爆結束 FCe",
             "SC_START": "二爆開始 SCs",
             "DROP": "下豆 Drop",

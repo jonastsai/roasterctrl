@@ -449,7 +449,7 @@ function renderLiveUI() {
     btn.classList.toggle("marked", Boolean(state.events[btn.dataset.ev]));
   });
 
-  const order = ["CHARGE", "TP", "DRY_END", "FC_START", "FC_END", "SC_START", "DROP"];
+  const order = ["CHARGE", "TP", "DRY_END", "FC_START", "FC_ROLLING", "FC_END", "SC_START", "DROP"];
   const chipsHtml = order
     .filter((k) => state.events[k])
     .map((k) => {
@@ -682,6 +682,7 @@ function drawRoastChart(canvas, opts) {
     TP: "#38bdf8",
     DRY_END: "#eab308",
     FC_START: "#f43f5e",
+    FC_ROLLING: "#fb923c",
     FC_END: "#fb7185",
     SC_START: "#ef4444",
     DROP: "#34d399",
@@ -709,6 +710,7 @@ function drawRoastChart(canvas, opts) {
       key === "TP" ? "TP" :
       key === "DRY_END" ? "轉黃" :
       key === "FC_START" ? "一爆" :
+      key === "FC_ROLLING" ? "一爆密" :
       key === "FC_END" ? "一爆畢" :
       key === "SC_START" ? "二爆" : "下豆";
     ctx.font = "bold 10px Noto Sans TC, sans-serif";
