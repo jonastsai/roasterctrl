@@ -194,16 +194,18 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
             self._state.drum = val
 
     def set_filter(self, value: int) -> None:
-        val = max(0, min(100, int(value)))
+        # Official Module B (.aset) spec uses binary FILTER;1 (ON) / FILTER;0 (OFF), never 100!
+        cmd_val = 1 if int(value) > 0 else 0
         with self._lock:
-            self._send_raw_locked(f"FILTER;{val}")
-            self._state.filter_fan = val
+            self._send_raw_locked(f"FILTER;{cmd_val}")
+            self._state.filter_fan = 100 if cmd_val else 0
 
     def set_cool(self, value: int) -> None:
-        val = max(0, min(100, int(value)))
+        # Official Module B (.aset) spec uses binary COOL;100 (ON) / COOL;0 (OFF)
+        cmd_val = 100 if int(value) > 0 else 0
         with self._lock:
-            self._send_raw_locked(f"COOL;{val}")
-            self._state.cool = val
+            self._send_raw_locked(f"COOL;{cmd_val}")
+            self._state.cool = cmd_val
 
     def _estop_locked(self) -> None:
         """Module B ignores literal ESTOP, so enforce verified OT1;0 + OT2;100 + COOL;100."""

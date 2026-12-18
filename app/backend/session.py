@@ -463,7 +463,6 @@ class RoastSessionManager:
                 self.driver.set_heat(0)
                 self.driver.set_vent(100)
                 self.driver.set_cool(100)
-                self.driver.set_filter(100)
             self.telemetry = self.driver.read()
             # Ensure final Drop point is recorded and auto-save roast immediately!
             self._record_sample(max(t_int, (self.samples[-1]["t"] + 1) if self.samples else 0))

@@ -298,34 +298,22 @@
               <button class="toggle-btn" id="btn-drum" data-on="false">OFF</button>
             </div>
 
-            <!-- Filter Fan -->
-            <div class="aux-row aux-slider-row">
-              <div class="aux-top">
-                <div class="aux-info">
-                  <div class="aux-name">🌫️ 過濾排煙扇 <span class="cmd-tag">FILTER</span></div>
-                  <div class="aux-hint">一爆後與深焙建議開啟</div>
-                </div>
-                <div class="aux-right">
-                  <span class="aux-pct" id="lbl-filter">0%</span>
-                  <button class="toggle-btn" id="btn-filter-toggle" data-on="false">OFF</button>
-                </div>
+            <!-- Filter Fan (Binary FILTER;1 / FILTER;0 per official Module B spec) -->
+            <div class="aux-row">
+              <div class="aux-info">
+                <div class="aux-name">🌫️ 過濾排煙扇 <span class="cmd-tag">FILTER</span></div>
+                <div class="aux-hint">一爆後與深焙建議開啟（ON/OFF）</div>
               </div>
-              <input type="range" id="rng-filter" min="0" max="100" step="5" value="0" class="slider slider-aux" />
+              <button class="toggle-btn" id="btn-filter-toggle" data-on="false">OFF</button>
             </div>
 
-            <!-- Cooling Fan -->
-            <div class="aux-row aux-slider-row">
-              <div class="aux-top">
-                <div class="aux-info">
-                  <div class="aux-name">❄️ 冷卻風扇 <span class="cmd-tag">COOL</span></div>
-                  <div class="aux-hint">下豆冷卻盤快速降溫</div>
-                </div>
-                <div class="aux-right">
-                  <span class="aux-pct" id="lbl-cool">0%</span>
-                  <button class="toggle-btn" id="btn-cool-toggle" data-on="false">OFF</button>
-                </div>
+            <!-- Cooling Fan (Binary COOL;100 / COOL;0 per official Module B spec) -->
+            <div class="aux-row">
+              <div class="aux-info">
+                <div class="aux-name">❄️ 豆盤冷卻風扇 <span class="cmd-tag">COOL</span></div>
+                <div class="aux-hint">下豆冷卻盤快速降溫（ON/OFF）</div>
               </div>
-              <input type="range" id="rng-cool" min="0" max="100" step="5" value="0" class="slider slider-cool" />
+              <button class="toggle-btn" id="btn-cool-toggle" data-on="false">OFF</button>
             </div>
           </div>
 
@@ -696,6 +684,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261218d"></script>
+  <script src="/static/app.js?v=20261218e"></script>
 </body>
 </html>

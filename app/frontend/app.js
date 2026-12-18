@@ -431,14 +431,6 @@ function renderLiveUI() {
     $("rng-vent").value = t.vent;
     $("lbl-vent").textContent = t.vent;
   }
-  if (draggingSlider !== "filter") {
-    $("rng-filter").value = t.filter_fan;
-    $("lbl-filter").textContent = `${t.filter_fan}%`;
-  }
-  if (draggingSlider !== "cool") {
-    $("rng-cool").value = t.cool;
-    $("lbl-cool").textContent = `${t.cool}%`;
-  }
 
   setToggleBtn($("btn-drum"), t.drum > 0);
   setToggleBtn($("btn-filter-toggle"), t.filter_fan > 0);
@@ -1492,8 +1484,6 @@ function setupBindings() {
   // Sliders
   bindSlider("rng-heat", "lbl-heat", "heat", "");
   bindSlider("rng-vent", "lbl-vent", "vent", "");
-  bindSlider("rng-filter", "lbl-filter", "filter", "%");
-  bindSlider("rng-cool", "lbl-cool", "cool", "%");
 
   // Step buttons (+/-5, +/-10)
   document.querySelectorAll(".step-btn").forEach((btn) => {
