@@ -64,7 +64,6 @@ class SimulatorRoasterDriver(BaseRoasterDriver):
             self._drum = 100
             self._heat = 35
             self._vent = 20
-            self._cool = 0
             self._last_wall = time.monotonic()
 
     def on_charge(self) -> None:
@@ -74,7 +73,6 @@ class SimulatorRoasterDriver(BaseRoasterDriver):
             self._bean_temp = self._ambient + 2.0
             # Opening hopper & dropping 350g room-temp beans drops drum air slightly
             self._drum_temp = max(self._ambient + 20.0, self._drum_temp - 14.0)
-            self._cool = 0
             if self._drum == 0:
                 self._drum = 100
 

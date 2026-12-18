@@ -960,10 +960,29 @@ async function deleteBeanTag(kind, value) {
   }
 }
 
-function renderTagGroup(containerId, kind, items, currentValue, onSelect) {
+function parseMultiTokens(str) {
+  return String(str || "")
+    .split(/[\s,，、]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function toggleMultiToken(currentStr, tag) {
+  const tokens = parseMultiTokens(currentStr);
+  const idx = tokens.indexOf(tag);
+  if (idx >= 0) {
+    tokens.splice(idx, 1);
+  } else {
+    tokens.push(tag);
+  }
+  return tokens.join(" ");
+}
+
+function renderTagGroup(containerId, kind, items, currentValue, onSelect, multi = false) {
   const box = $(containerId);
   if (!box) return;
   const cur = (currentValue || "").trim();
+  const activeSet = multi ? new Set(parseMultiTokens(cur)) : new Set(cur ? [cur] : []);
   const list = [...items];
 
   if (!list.length) {
@@ -976,7 +995,7 @@ function renderTagGroup(containerId, kind, items, currentValue, onSelect) {
       if (state.tagManageMode) {
         return `<button type="button" class="bean-tag-btn deletable" data-val="${escapeHtml(item)}" title="點擊刪除此標籤">${escapeHtml(item)} ×</button>`;
       }
-      return `<button type="button" class="bean-tag-btn ${item === cur ? "active" : ""}" data-val="${escapeHtml(item)}">${escapeHtml(item)}</button>`;
+      return `<button type="button" class="bean-tag-btn ${activeSet.has(item) ? "active" : ""}" data-val="${escapeHtml(item)}">${escapeHtml(item)}</button>`;
     })
     .join("");
 
@@ -1017,10 +1036,17 @@ function renderBeanModalTags() {
     $("bean-process-input").value = val;
     renderBeanModalTags();
   });
-  renderTagGroup("bean-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
-    $("bean-farm-input").value = val;
-    renderBeanModalTags();
-  });
+  renderTagGroup(
+    "bean-farm-tags",
+    "farms",
+    state.beanSuggestions.farms,
+    f,
+    (val) => {
+      $("bean-farm-input").value = toggleMultiToken($("bean-farm-input").value, val);
+      renderBeanModalTags();
+    },
+    true
+  );
 }
 
 function renderModalBeanTags() {
@@ -1036,10 +1062,17 @@ function renderModalBeanTags() {
     $("save-process").value = val;
     renderModalBeanTags();
   });
-  renderTagGroup("modal-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
-    $("save-farm").value = val;
-    renderModalBeanTags();
-  });
+  renderTagGroup(
+    "modal-farm-tags",
+    "farms",
+    state.beanSuggestions.farms,
+    f,
+    (val) => {
+      $("save-farm").value = toggleMultiToken($("save-farm").value, val);
+      renderModalBeanTags();
+    },
+    true
+  );
 }
 
 function composeBeanTitle(country, process, farm, level) {
@@ -1063,10 +1096,17 @@ function renderBatchModalTags() {
     $("batch-process-input").value = val;
     renderBatchModalTags();
   });
-  renderTagGroup("batch-farm-tags", "farms", state.beanSuggestions.farms, f, (val) => {
-    $("batch-farm-input").value = val;
-    renderBatchModalTags();
-  });
+  renderTagGroup(
+    "batch-farm-tags",
+    "farms",
+    state.beanSuggestions.farms,
+    f,
+    (val) => {
+      $("batch-farm-input").value = toggleMultiToken($("batch-farm-input").value, val);
+      renderBatchModalTags();
+    },
+    true
+  );
 }
 
 function populateBatchProfileSelect(selectedId = "") {

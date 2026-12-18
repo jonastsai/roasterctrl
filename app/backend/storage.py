@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -20,6 +21,22 @@ DEFAULT_PROCESSES: List[str] = [
     "日曬",
     "蜜處理",
 ]
+
+DEFAULT_FARM_TAGS: List[str] = [
+    "AA",
+    "AB",
+    "PB",
+    "SHB",
+    "耶加雪菲",
+    "古吉",
+    "藝伎",
+    "安提瓜",
+    "塔拉珠",
+]
+
+
+def split_farm_tokens(raw: str) -> List[str]:
+    return [tok.strip() for tok in re.split(r"[\s,，、]+", raw or "") if tok.strip()]
 
 
 def compose_bean_name(country: str, process: str, farm: str, fallback: str = "") -> str:
@@ -109,10 +126,19 @@ class RoastStorage:
                 )
                 """
             )
+            # App flags table for one-time migrations/seeding (so deleted tags never resurrect)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_flags (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
             # Seed initial default tags once if table is empty
             cnt = conn.execute("SELECT COUNT(*) AS c FROM bean_tags").fetchone()["c"]
+            now = time.time()
             if cnt == 0:
-                now = time.time()
                 for idx, val in enumerate(DEFAULT_COUNTRIES):
                     conn.execute(
                         "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
@@ -129,18 +155,37 @@ class RoastStorage:
                 ).fetchall()
                 for r in rows:
                     ts = float(r["created_at"] or now)
-                    for kind, col in (("countries", "bean_country"), ("processes", "bean_process"), ("farms", "bean_farm")):
+                    for kind, col in (("countries", "bean_country"), ("processes", "bean_process")):
                         v = (r[col] or "").strip()
                         if v:
                             conn.execute(
                                 "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
                                 (kind, v, ts),
                             )
+                    for tok in split_farm_tokens(r["bean_farm"] or ""):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
+                            ("farms", tok, ts),
+                        )
+
+            # One-time seed of common grade/region farm tags (AA, AB, PB, 耶加雪菲...)
+            seeded = conn.execute(
+                "SELECT 1 FROM app_flags WHERE key = 'farm_presets_v1'"
+            ).fetchone()
+            if not seeded:
+                for idx, val in enumerate(DEFAULT_FARM_TAGS):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)",
+                        ("farms", val, now - 1000 - idx),
+                    )
+                conn.execute(
+                    "INSERT INTO app_flags (key, value) VALUES ('farm_presets_v1', '1')"
+                )
 
     def add_bean_tags(self, country: str = "", process: str = "", farm: str = "") -> None:
         now = time.time()
         with self._connect() as conn:
-            for kind, raw in (("countries", country), ("processes", process), ("farms", farm)):
+            for kind, raw in (("countries", country), ("processes", process)):
                 val = (raw or "").strip()
                 if val:
                     conn.execute(
@@ -150,6 +195,14 @@ class RoastStorage:
                         """,
                         (kind, val, now),
                     )
+            for idx, tok in enumerate(split_farm_tokens(farm)):
+                conn.execute(
+                    """
+                    INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at
+                    """,
+                    ("farms", tok, now + idx * 0.001),
+                )
 
     def delete_bean_tag(self, kind: str, value: str) -> bool:
         if kind not in ("countries", "processes", "farms"):

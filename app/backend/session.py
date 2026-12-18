@@ -72,6 +72,7 @@ class RoastSessionManager:
         self._notified_preheat: bool = False
         self._notified_near_fc: bool = False
         self._notified_near_drop: bool = False
+        self._auto_cooled_198: bool = False
 
         # Live metadata for current batch
         self.active_batch_id: Optional[int] = None
@@ -323,6 +324,7 @@ class RoastSessionManager:
         self._notified_preheat = False
         self._notified_near_fc = False
         self._notified_near_drop = False
+        self._auto_cooled_198 = False
         self.last_saved_roast_id = None
 
     def start_preheat(self, target_temp: Optional[float] = None) -> None:
@@ -333,29 +335,27 @@ class RoastSessionManager:
         self._notified_preheat = False
         self._last_preheat_ctrl = (-1, -1)
         self._last_preheat_adj_wall = 0.0
+        # Never turn off COOL fan automatically — previous batch may still be cooling!
         self.driver.set_drum(True)
-        self.driver.set_cool(0)
         # Immediately compute and apply initial preheat heat + vent (verified with retries on HW)
         self._apply_preheat_thermostat(force=True)
         self.telemetry = self.driver.read()
 
     def _apply_preheat_thermostat(self, force: bool = False) -> None:
         """
-        Smooth PD Preheat Glide Controller:
-        - Uses current BT + forward-projected momentum (RoR * 25s) so heater smoothly tapers down
-          as temperature approaches target and glides right onto preheat_target without overshoot.
-        - Stops heating (0%) immediately once bt >= target or momentum alone reaches target.
-        - If temperature is too high (> target + 3°C), opens vent gently (45%) to cool back down.
+        Fast Preheat with Last-5°C Smooth Landing:
+        - Keeps full fast heating (90%) until within ~6°C of target so preheating never drags.
+        - Begins tapering heat only in the final ~5°C (45% -> 20% -> 0% at target).
+        - Stops heating immediately at target and gently vents (45%) if > target + 2.5°C.
         """
         now = time.monotonic()
-        if not force and (now - self._last_preheat_adj_wall) < 2.5:
+        if not force and (now - self._last_preheat_adj_wall) < 2.0:
             return
 
         bt = self.telemetry.bt
-        ror = max(0.0, self._current_ror)
         err = self.preheat_target - bt
 
-        if bt >= self.preheat_target - 2.0:
+        if bt >= self.preheat_target - 1.5:
             self.preheat_ready = True
             if not self._notified_preheat:
                 self._notified_preheat = True
@@ -364,24 +364,16 @@ class RoastSessionManager:
                     f"黑武士已預熱至 {bt:.1f}°C（目標 {self.preheat_target:.0f}°C），已停止加熱並穩溫中，可以入豆！",
                 )
 
-        if bt >= self.preheat_target + 3.0:
-            # Too hot: stop heating & vent gently to bring back down
-            heat, vent = 0, 45
-        elif bt >= self.preheat_target:
-            # At/slightly above target: stop heating immediately
-            heat, vent = 0, 20
+        if err > 6.0:
+            heat, vent = 90, 15
+        elif err > 3.0:
+            heat, vent = 45, 15
+        elif err > 0.5:
+            heat, vent = 20, 15
+        elif err >= -2.5:
+            heat, vent = 0, 15
         else:
-            # Predict temperature 25 seconds ahead so heater tapers smoothly and glides onto target
-            bt_pred = bt + ror * (25.0 / 60.0)
-            eff_err = self.preheat_target - bt_pred
-            vent = 20
-            if eff_err <= 0.0:
-                # Momentum alone will glide onto target; cut heat (or tiny 10% if stalled just below)
-                heat = 10 if (err > 2.5 and ror < 1.5) else 0
-            else:
-                # Smooth proportional glide rounded to 5% increments (max 85%, min 15%)
-                raw_h = int(round((eff_err * 2.8) / 5.0) * 5)
-                heat = max(15, min(85, raw_h))
+            heat, vent = 0, 45
 
         # Apply only when changed (or forced at preheat start)
         cur_h, cur_v = self._last_preheat_ctrl
@@ -417,10 +409,9 @@ class RoastSessionManager:
             self.reset_roast()
             self.phase = "ROASTING"
             self.driver.on_charge()
-            # Even if user skipped Preheat and pressed Charge directly, always start drum,
-            # turn off cooling, and ensure heat + vent are active!
+            # Even if user skipped Preheat and pressed Charge directly, always start drum
+            # and ensure heat + vent are active — NEVER turn off COOL fan automatically!
             self.driver.set_drum(True)
-            self.driver.set_cool(0)
             if self.auto_schedule and self.ghost and self.ghost.get("stages"):
                 self._apply_auto_schedule()
             else:
@@ -740,6 +731,16 @@ class RoastSessionManager:
                     self._update_auto_tp(self.elapsed_sec, self.telemetry.bt)
                     if self.auto_schedule and self.telemetry.connected:
                         await asyncio.to_thread(self._apply_auto_schedule)
+                    # Auto-start bean cooling tray fan once BT climbs to >= 198°C (after 60s so Charge temp doesn't trigger)
+                    if (
+                        self.telemetry.connected
+                        and not self._auto_cooled_198
+                        and self.elapsed_sec >= 60.0
+                        and self.telemetry.bt >= 198.0
+                    ):
+                        self._auto_cooled_198 = True
+                        if self.telemetry.cool == 0:
+                            await asyncio.to_thread(self.driver.set_cool, 100)
                     t_int = int(round(self.elapsed_sec))
                     self._record_sample(t_int)
                 else:
