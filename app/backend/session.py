@@ -74,12 +74,13 @@ class RoastSessionManager:
         self._notified_near_drop: bool = False
 
         # Live metadata for current batch
+        self.last_saved_roast_id: Optional[int] = None
         self.batch_meta: Dict[str, Any] = {
             "title": "",
             "bean_country": "肯亞",
-            "bean_process": "雙重水洗",
+            "bean_process": "水洗",
             "bean_farm": "AA / AB (SL28, SL34)",
-            "bean_name": "肯亞 · 雙重水洗 · AA / AB (SL28, SL34)",
+            "bean_name": "肯亞 · 水洗 · AA / AB (SL28, SL34)",
             "roast_level": "中焙",
             "green_weight_g": 350,
             "roasted_weight_g": 0,
@@ -176,7 +177,15 @@ class RoastSessionManager:
         }
         self.preheat_target = float(profile["charge_temp"])
         country = profile.get("origin", "").split("(")[0].strip()
-        process = profile.get("process", "").split("(")[0].strip()
+        raw_proc = profile.get("process", "").split("(")[0].strip()
+        if "蜜" in raw_proc:
+            process = "蜜處理"
+        elif "日曬" in raw_proc:
+            process = "日曬"
+        elif "水洗" in raw_proc:
+            process = "水洗"
+        else:
+            process = raw_proc
         farm = profile.get("bean_type", "").strip()
         if country and farm.startswith(country):
             farm = farm[len(country):].strip()
@@ -280,6 +289,7 @@ class RoastSessionManager:
         self._notified_preheat = False
         self._notified_near_fc = False
         self._notified_near_drop = False
+        self.last_saved_roast_id = None
 
     def start_preheat(self, target_temp: Optional[float] = None) -> None:
         if target_temp is not None:
@@ -420,6 +430,22 @@ class RoastSessionManager:
                 self.driver.set_cool(100)
                 self.driver.set_filter(100)
             self.telemetry = self.driver.read()
+            # Ensure final Drop point is recorded and auto-save roast immediately!
+            self._record_sample(max(t_int, (self.samples[-1]["t"] + 1) if self.samples else 0))
+            if self.samples:
+                if self.last_saved_roast_id is None:
+                    self.last_saved_roast_id = self.save_current_roast()
+                else:
+                    self.storage.update_roast_meta(self.last_saved_roast_id, {
+                        "bean_country": self.batch_meta.get("bean_country", ""),
+                        "bean_process": self.batch_meta.get("bean_process", ""),
+                        "bean_farm": self.batch_meta.get("bean_farm", ""),
+                        "roast_level": self.batch_meta.get("roast_level", ""),
+                        "green_weight_g": self.batch_meta.get("green_weight_g", 350),
+                        "roasted_weight_g": self.batch_meta.get("roasted_weight_g", 0),
+                        "notes": self.batch_meta.get("notes", ""),
+                    })
+                ev["saved_roast_id"] = self.last_saved_roast_id
 
         return ev
 
@@ -465,7 +491,9 @@ class RoastSessionManager:
             "events": self.events,
             "samples": self.samples,
         }
-        return self.storage.save_roast(payload)
+        rid = self.storage.save_roast(payload)
+        self.last_saved_roast_id = rid
+        return rid
 
     def _compute_ror(self) -> float:
         if len(self._bt_window) < 4:
@@ -630,6 +658,7 @@ class RoastSessionManager:
             "preheat_target": self.preheat_target,
             "preheat_ready": self.preheat_ready,
             "auto_schedule": self.auto_schedule,
+            "last_saved_roast_id": self.last_saved_roast_id,
             "ntfy_topic": self.ntfy_topic,
             "telemetry": self.telemetry.to_dict(),
             "metrics": self._compute_metrics(),

@@ -154,35 +154,6 @@
           <button class="btn btn-outline btn-xs" id="btn-choose-ghost">切換曲線</button>
           <button class="btn btn-ghost btn-xs" id="btn-clear-ghost">清除</button>
         </div>
-
-        <!-- Current Batch 3-Part Bean Selector (Country / Process / Farm) -->
-        <div class="batch-bean-row">
-          <span class="badge badge-bean">☕ 本鍋豆種</span>
-          <div class="bean-field">
-            <span class="bf-lbl">國家</span>
-            <div class="combo-wrap" data-combo="countries">
-              <input type="text" id="live-bean-country" placeholder="選擇或輸入國家" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開國家清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
-          </div>
-          <div class="bean-field">
-            <span class="bf-lbl">處理法</span>
-            <div class="combo-wrap" data-combo="processes">
-              <input type="text" id="live-bean-process" placeholder="選擇或輸入處理法" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開處理法清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
-          </div>
-          <div class="bean-field bean-field-wide">
-            <span class="bf-lbl">莊園／名稱</span>
-            <div class="combo-wrap" data-combo="farms">
-              <input type="text" id="live-bean-farm" placeholder="從過去輸入挑選或重新輸入莊園名稱" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開歷史莊園清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
-          </div>
-        </div>
       </section>
 
       <!-- Main Workspace Grid: Chart Left + Controls Right -->
@@ -228,8 +199,43 @@
             </div>
             <div class="event-chips" id="event-chips"></div>
             <div class="session-footer">
-              <button class="btn btn-primary btn-sm" id="btn-open-save">💾 儲存這次烘焙紀錄</button>
-              <button class="btn btn-outline btn-sm" id="btn-reset">↺ 清空重置曲線</button>
+              <span class="autosave-hint" id="autosave-status">💡 按下「下豆冷卻 Drop」將自動儲存本次烘焙紀錄</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm hidden" id="btn-edit-saved">✏️ 補填熟豆重與筆記</button>
+                <button class="btn btn-outline btn-sm" id="btn-reset">↺ 清空重置曲線</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3-Part Bean Tag Editor (Placed cleanly below Roast Events) -->
+          <div class="card bean-editor-card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3>☕ 本鍋豆種設定</h3>
+              <span class="muted" id="live-bean-summary" style="font-size:12px;">點選標籤或直接輸入自訂</span>
+            </div>
+
+            <div class="tag-picker-group">
+              <div class="tp-label">🌍 國家</div>
+              <div class="tp-row">
+                <div class="tp-chips" id="live-country-tags"></div>
+                <input type="text" class="tp-input" id="live-bean-country" placeholder="+ 自訂國家" />
+              </div>
+            </div>
+
+            <div class="tag-picker-group">
+              <div class="tp-label">🧪 處理法</div>
+              <div class="tp-row">
+                <div class="tp-chips" id="live-process-tags"></div>
+                <input type="text" class="tp-input" id="live-bean-process" placeholder="+ 自訂處理法" />
+              </div>
+            </div>
+
+            <div class="tag-picker-group">
+              <div class="tp-label">🏡 莊園／名稱</div>
+              <div class="tp-row">
+                <div class="tp-chips" id="live-farm-tags"></div>
+                <input type="text" class="tp-input tp-input-wide" id="live-bean-farm" placeholder="+ 輸入莊園或豆名（會自動記住供下次點選）" />
+              </div>
             </div>
           </div>
         </div>
@@ -417,45 +423,42 @@
     </main>
   </div>
 
-  <!-- Save / Edit Roast Modal -->
+  <!-- Edit Roast Modal (Tag-based 3-part Bean Editor) -->
   <div id="modal-save" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-save"></div>
-    <div class="modal-box card">
-      <h3 id="modal-save-title">💾 儲存烘焙紀錄</h3>
+    <div class="modal-box card modal-wide">
+      <h3 id="modal-save-title">✏️ 編輯烘焙紀錄與豆種</h3>
       <form id="form-save-roast" class="form-grid">
         <input type="hidden" id="save-roast-id" value="" />
-        <label>
-          <span>紀錄標題（留空會自動以豆種與焙度命名）</span>
-          <input type="text" id="save-title" placeholder="例如：肯亞 雙重水洗 · 涅里 AA #01" />
-        </label>
 
-        <div class="form-row-2">
-          <label>
-            <span>🌍 1. 國家（可選或自訂）</span>
-            <div class="combo-wrap" data-combo="countries">
-              <input type="text" id="save-country" placeholder="選擇或輸入國家" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開國家清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
-          </label>
-          <label>
-            <span>🧪 2. 處理法（可選或自訂）</span>
-            <div class="combo-wrap" data-combo="processes">
-              <input type="text" id="save-process" placeholder="選擇或輸入處理法" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開處理法清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
-          </label>
+        <div class="tag-picker-group">
+          <div class="tp-label">🌍 1. 國家（點選或手動輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="modal-country-tags"></div>
+            <input type="text" class="tp-input" id="save-country" placeholder="+ 自訂國家" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🧪 2. 處理法（點選或手動輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="modal-process-tags"></div>
+            <input type="text" class="tp-input" id="save-process" placeholder="+ 自訂處理法" />
+          </div>
+        </div>
+
+        <div class="tag-picker-group">
+          <div class="tp-label">🏡 3. 莊園／名稱（可選歷史標籤或重新輸入）</div>
+          <div class="tp-row">
+            <div class="tp-chips" id="modal-farm-tags"></div>
+            <input type="text" class="tp-input tp-input-wide" id="save-farm" placeholder="+ 輸入莊園或豆名" />
+          </div>
         </div>
 
         <div class="form-row-2">
           <label>
-            <span>🏡 3. 莊園／名稱（可選歷史或輸入）</span>
-            <div class="combo-wrap" data-combo="farms">
-              <input type="text" id="save-farm" placeholder="例如：涅里 AA SL28 / 翡翠莊園" autocomplete="off" />
-              <button type="button" class="combo-toggle" title="展開歷史莊園清單" tabindex="-1">▾</button>
-              <div class="combo-menu hidden"></div>
-            </div>
+            <span>紀錄標題（留空自動以豆種命名）</span>
+            <input type="text" id="save-title" placeholder="例如：肯亞 水洗 · 涅里 AA" />
           </label>
           <label>
             <span>🔥 烘焙度</span>
@@ -469,7 +472,7 @@
             <input type="number" id="save-green-g" value="350" step="1" />
           </label>
           <label>
-            <span>熟豆重量 (g，可事後補填)</span>
+            <span>熟豆重量 (g，可計算失重率)</span>
             <input type="number" id="save-roasted-g" value="0" step="1" />
           </label>
         </div>
@@ -479,7 +482,7 @@
         </label>
         <div class="modal-actions">
           <button type="button" class="btn btn-outline" data-close="modal-save">取消</button>
-          <button type="submit" class="btn btn-primary" id="btn-save-submit">確認儲存</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-submit">儲存變更</button>
         </div>
       </form>
     </div>

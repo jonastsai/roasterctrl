@@ -227,6 +227,20 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
             manager.batch_meta.get("bean_process", ""),
             manager.batch_meta.get("bean_farm", ""),
         )
+    # If this batch was already auto-saved on Drop, keep the saved record's bean/weight synced too!
+    if manager.last_saved_roast_id is not None and any(
+        v is not None for v in (req.bean_country, req.bean_process, req.bean_farm, req.roast_level, req.green_weight_g)
+    ):
+        storage.update_roast_meta(
+            manager.last_saved_roast_id,
+            {
+                "bean_country": manager.batch_meta.get("bean_country", ""),
+                "bean_process": manager.batch_meta.get("bean_process", ""),
+                "bean_farm": manager.batch_meta.get("bean_farm", ""),
+                "roast_level": manager.batch_meta.get("roast_level", ""),
+                "green_weight_g": manager.batch_meta.get("green_weight_g", 350),
+            },
+        )
     if req.ntfy_topic is not None:
         manager.set_ntfy_topic(req.ntfy_topic)
     await manager.broadcast(include_samples=False)

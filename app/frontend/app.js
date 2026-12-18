@@ -5,6 +5,7 @@ const state = {
   preheat_target: 200,
   preheat_ready: false,
   auto_schedule: true,
+  last_saved_roast_id: null,
   ntfy_topic: "",
   sound_enabled: true,
   comm_log: [],
@@ -179,6 +180,7 @@ function applyServerState(msg) {
   if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
   if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
   if ("auto_schedule" in msg) state.auto_schedule = msg.auto_schedule;
+  if ("last_saved_roast_id" in msg) state.last_saved_roast_id = msg.last_saved_roast_id;
   if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
   if (Array.isArray(msg.comm_log)) state.comm_log = msg.comm_log;
   if (msg.telemetry) state.telemetry = msg.telemetry;
@@ -329,7 +331,7 @@ function renderLiveUI() {
   $("pct-mai").textContent = `${m.maillard_pct.toFixed(0)}%`;
   $("pct-dev").textContent = `${m.dtr_pct.toFixed(0)}%`;
 
-  // Sync weight, preheat & 3-part bean inputs when not actively focused
+  // Sync weight, preheat & 3-part bean Tag Pickers when not actively typing
   const wInp = $("inp-green-weight");
   if (document.activeElement !== wInp && state.batch_meta?.green_weight_g) {
     wInp.value = state.batch_meta.green_weight_g;
@@ -338,17 +340,19 @@ function renderLiveUI() {
   if (document.activeElement !== pInp && state.preheat_target) {
     pInp.value = Math.round(state.preheat_target);
   }
-  const cInp = $("live-bean-country");
-  if (cInp && document.activeElement !== cInp) {
-    cInp.value = state.batch_meta?.bean_country ?? "";
-  }
-  const prInp = $("live-bean-process");
-  if (prInp && document.activeElement !== prInp) {
-    prInp.value = state.batch_meta?.bean_process ?? "";
-  }
-  const fInp = $("live-bean-farm");
-  if (fInp && document.activeElement !== fInp) {
-    fInp.value = state.batch_meta?.bean_farm ?? "";
+  renderLiveBeanTags();
+
+  // Auto-save status indicator
+  const asEl = $("autosave-status");
+  const editSavedBtn = $("btn-edit-saved");
+  if (state.last_saved_roast_id) {
+    asEl.textContent = `✅ 已於下豆時自動儲存紀錄 #${state.last_saved_roast_id}`;
+    asEl.classList.add("saved");
+    editSavedBtn.classList.remove("hidden");
+  } else {
+    asEl.textContent = "💡 按下「下豆冷卻 Drop」將自動儲存本次烘焙紀錄";
+    asEl.classList.remove("saved");
+    editSavedBtn.classList.add("hidden");
   }
 
   // Auto-schedule toggle pill
@@ -890,7 +894,7 @@ function renderProfileDetail() {
   });
 }
 
-// ---- 3-Part Bean Suggestions & Searchable ComboBoxes ----
+// ---- Tag-Based 3-Part Bean Picker (No Dropdowns!) ----
 async function loadBeanSuggestions() {
   try {
     const data = await api("/api/beans/suggestions");
@@ -899,79 +903,85 @@ async function loadBeanSuggestions() {
       processes: data.processes || [],
       farms: data.farms || [],
     };
+    renderLiveBeanTags();
   } catch (_) {}
 }
 
-function closeAllComboMenus(except = null) {
-  document.querySelectorAll(".combo-menu").forEach((m) => {
-    if (m !== except) m.classList.add("hidden");
-  });
-}
-
-function renderComboMenu(wrap, filterText = "") {
-  const kind = wrap.dataset.combo;
-  const menu = wrap.querySelector(".combo-menu");
-  const input = wrap.querySelector("input");
-  const list = state.beanSuggestions[kind] || [];
-  const q = filterText.trim().toLowerCase();
-  const matched = q ? list.filter((x) => x.toLowerCase().includes(q)) : list;
-
-  if (!matched.length) {
-    menu.innerHTML = `<div class="combo-empty">${
-      kind === "farms" && !list.length
-        ? "尚無歷史莊園紀錄，可直接手動輸入"
-        : "無相符項目，可直接保留手動輸入文字"
-    }</div>`;
-  } else {
-    menu.innerHTML = matched
-      .map((item) => `<button type="button" class="combo-opt">${escapeHtml(item)}</button>`)
-      .join("");
-    menu.querySelectorAll(".combo-opt").forEach((opt) => {
-      opt.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        input.value = opt.textContent;
-        menu.classList.add("hidden");
-        input.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    });
+function renderTagGroup(containerId, items, currentValue, onSelect) {
+  const box = $(containerId);
+  if (!box) return;
+  const cur = (currentValue || "").trim();
+  const list = [...items];
+  if (cur && !list.includes(cur)) {
+    list.push(cur);
   }
-  closeAllComboMenus(menu);
-  menu.classList.remove("hidden");
+  box.innerHTML = list
+    .map(
+      (item) =>
+        `<button type="button" class="bean-tag-btn ${item === cur ? "active" : ""}" data-val="${escapeHtml(item)}">${escapeHtml(item)}</button>`
+    )
+    .join("");
+  box.querySelectorAll(".bean-tag-btn").forEach((btn) => {
+    btn.addEventListener("click", () => onSelect(btn.dataset.val));
+  });
 }
 
-function setupComboBoxes() {
-  document.querySelectorAll(".combo-wrap").forEach((wrap) => {
-    const input = wrap.querySelector("input");
-    const btn = wrap.querySelector(".combo-toggle");
-    const menu = wrap.querySelector(".combo-menu");
+function renderLiveBeanTags() {
+  const c = state.batch_meta?.bean_country || "";
+  const p = state.batch_meta?.bean_process || "";
+  const f = state.batch_meta?.bean_farm || "";
 
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (!menu.classList.contains("hidden")) {
-        menu.classList.add("hidden");
-      } else {
-        renderComboMenu(wrap, "");
-        input.focus();
-      }
-    });
-
-    input.addEventListener("focus", () => {
-      renderComboMenu(wrap, "");
-    });
-
-    input.addEventListener("input", () => {
-      renderComboMenu(wrap, input.value);
-    });
-
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
-        menu.classList.add("hidden");
-      }
-    });
+  renderTagGroup("live-country-tags", state.beanSuggestions.countries, c, (val) => {
+    $("live-bean-country").value = val;
+    syncLiveBeanFields({ bean_country: val });
+  });
+  renderTagGroup("live-process-tags", state.beanSuggestions.processes, p, (val) => {
+    $("live-bean-process").value = val;
+    syncLiveBeanFields({ bean_process: val });
+  });
+  renderTagGroup("live-farm-tags", state.beanSuggestions.farms, f, (val) => {
+    $("live-bean-farm").value = val;
+    syncLiveBeanFields({ bean_farm: val });
   });
 
-  document.addEventListener("click", (e) => {
-    if (!e.target.closest(".combo-wrap")) closeAllComboMenus();
+  if (document.activeElement !== $("live-bean-country")) {
+    $("live-bean-country").value = state.beanSuggestions.countries.includes(c) ? "" : c;
+  }
+  if (document.activeElement !== $("live-bean-process")) {
+    $("live-bean-process").value = state.beanSuggestions.processes.includes(p) ? "" : p;
+  }
+  if (document.activeElement !== $("live-bean-farm")) {
+    $("live-bean-farm").value = state.beanSuggestions.farms.includes(f) ? "" : f;
+  }
+
+  const summary = [c, p, f].filter(Boolean).join(" · ");
+  const sumEl = $("live-bean-summary");
+  if (sumEl) sumEl.textContent = summary || "點選標籤或輸入自訂豆種";
+}
+
+async function syncLiveBeanFields(partial) {
+  state.batch_meta = { ...state.batch_meta, ...partial };
+  renderLiveBeanTags();
+  await api("/api/settings", "POST", partial);
+  await loadBeanSuggestions();
+}
+
+function renderModalBeanTags() {
+  const c = $("save-country").value.trim();
+  const p = $("save-process").value.trim();
+  const f = $("save-farm").value.trim();
+
+  renderTagGroup("modal-country-tags", state.beanSuggestions.countries, c, (val) => {
+    $("save-country").value = val;
+    renderModalBeanTags();
+  });
+  renderTagGroup("modal-process-tags", state.beanSuggestions.processes, p, (val) => {
+    $("save-process").value = val;
+    renderModalBeanTags();
+  });
+  renderTagGroup("modal-farm-tags", state.beanSuggestions.farms, f, (val) => {
+    $("save-farm").value = val;
+    renderModalBeanTags();
   });
 }
 
@@ -1053,6 +1063,7 @@ function openRoastModalForEdit(roast) {
   $("save-green-g").value = roast.green_weight_g || 350;
   $("save-roasted-g").value = roast.roasted_weight_g || 0;
   $("save-notes").value = roast.notes || "";
+  renderModalBeanTags();
   $("modal-save").classList.remove("hidden");
 }
 
@@ -1303,16 +1314,29 @@ function setupBindings() {
     showToast(`🔥 開始自動預熱，到達 ${target}°C 將自動停止加熱並穩溫`);
   });
 
-  // Live 3-part bean editing (Country / Process / Farm) during roast
-  const syncLiveBean = async () => {
-    const bean_country = $("live-bean-country").value.trim();
-    const bean_process = $("live-bean-process").value.trim();
-    const bean_farm = $("live-bean-farm").value.trim();
-    await api("/api/settings", "POST", { bean_country, bean_process, bean_farm });
-    await loadBeanSuggestions();
+  // Live 3-part bean custom inputs (commit on Enter or change)
+  const bindLiveBeanInput = (inputId, fieldKey) => {
+    const el = $(inputId);
+    const commit = () => {
+      const val = el.value.trim();
+      if (val) syncLiveBeanFields({ [fieldKey]: val });
+    };
+    el.addEventListener("change", commit);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+        el.blur();
+      }
+    });
   };
-  ["live-bean-country", "live-bean-process", "live-bean-farm"].forEach((id) => {
-    $(id).addEventListener("change", syncLiveBean);
+  bindLiveBeanInput("live-bean-country", "bean_country");
+  bindLiveBeanInput("live-bean-process", "bean_process");
+  bindLiveBeanInput("live-bean-farm", "bean_farm");
+
+  // Modal custom bean inputs update active tags live
+  ["save-country", "save-process", "save-farm"].forEach((id) => {
+    $(id).addEventListener("input", renderModalBeanTags);
   });
 
   // Weight, Preheat Target & Auto-Schedule controls
@@ -1348,8 +1372,13 @@ function setupBindings() {
     btn.addEventListener("click", async () => {
       const ev = btn.dataset.ev;
       const autoCool = $("chk-auto-cool").checked;
-      await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
-      showToast(`已標記事件：${btn.textContent.trim()}`);
+      const res = await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
+      if (ev === "DROP" && res?.event?.saved_roast_id) {
+        showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
+        await loadBeanSuggestions();
+      } else {
+        showToast(`已標記事件：${btn.textContent.trim()}`);
+      }
     });
   });
 
@@ -1423,30 +1452,12 @@ function setupBindings() {
     });
   });
 
-  // Save / Edit Roast Modal
-  $("btn-open-save").addEventListener("click", async () => {
-    if (!state.samples.length) {
-      showToast("請先開始烘焙（按「入豆 Charge」）累積曲線資料再儲存");
-      return;
-    }
+  // Quick Edit for the just auto-saved roast (e.g. fill roasted weight & notes)
+  $("btn-edit-saved").addEventListener("click", async () => {
+    if (!state.last_saved_roast_id) return;
     await loadBeanSuggestions();
-    const country = $("live-bean-country").value.trim() || state.batch_meta.bean_country || "";
-    const process = $("live-bean-process").value.trim() || state.batch_meta.bean_process || "";
-    const farm = $("live-bean-farm").value.trim() || state.batch_meta.bean_farm || "";
-    const lvl = state.batch_meta.roast_level || "中焙";
-
-    $("modal-save-title").textContent = "💾 儲存烘焙紀錄";
-    $("btn-save-submit").textContent = "確認儲存";
-    $("save-roast-id").value = "";
-    $("save-title").value = composeBeanTitle(country, process, farm, lvl);
-    $("save-country").value = country;
-    $("save-process").value = process;
-    $("save-farm").value = farm;
-    $("save-level").value = lvl;
-    $("save-green-g").value = state.batch_meta.green_weight_g || 350;
-    $("save-roasted-g").value = 0;
-    $("save-notes").value = "";
-    $("modal-save").classList.remove("hidden");
+    const roast = await api(`/api/roasts/${state.last_saved_roast_id}`);
+    openRoastModalForEdit(roast);
   });
 
   $("form-save-roast").addEventListener("submit", async (e) => {
@@ -1472,7 +1483,10 @@ function setupBindings() {
         await api(`/api/roasts/${editId}`, "PATCH", payload);
         $("modal-save").classList.add("hidden");
         showToast("✓ 已更新烘焙紀錄與豆種資訊！");
-        await loadHistory();
+        await loadBeanSuggestions();
+        if (document.getElementById("view-history").classList.contains("active")) {
+          await loadHistory();
+        }
       } else {
         await api("/api/roasts/save", "POST", payload);
         $("modal-save").classList.add("hidden");
@@ -1545,7 +1559,6 @@ function setupBindings() {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   setupBindings();
-  setupComboBoxes();
   await Promise.all([loadProfiles(), loadBeanSuggestions()]);
   try {
     const [initial, dev] = await Promise.all([api("/api/state"), api("/api/device").catch(() => null)]);
