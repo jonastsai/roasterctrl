@@ -154,6 +154,35 @@
           <button class="btn btn-outline btn-xs" id="btn-choose-ghost">切換曲線</button>
           <button class="btn btn-ghost btn-xs" id="btn-clear-ghost">清除</button>
         </div>
+
+        <!-- Current Batch 3-Part Bean Selector (Country / Process / Farm) -->
+        <div class="batch-bean-row">
+          <span class="badge badge-bean">☕ 本鍋豆種</span>
+          <div class="bean-field">
+            <span class="bf-lbl">國家</span>
+            <div class="combo-wrap" data-combo="countries">
+              <input type="text" id="live-bean-country" placeholder="選擇或輸入國家" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開國家清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
+          </div>
+          <div class="bean-field">
+            <span class="bf-lbl">處理法</span>
+            <div class="combo-wrap" data-combo="processes">
+              <input type="text" id="live-bean-process" placeholder="選擇或輸入處理法" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開處理法清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
+          </div>
+          <div class="bean-field bean-field-wide">
+            <span class="bf-lbl">莊園／名稱</span>
+            <div class="combo-wrap" data-combo="farms">
+              <input type="text" id="live-bean-farm" placeholder="從過去輸入挑選或重新輸入莊園名稱" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開歷史莊園清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Main Workspace Grid: Chart Left + Controls Right -->
@@ -388,26 +417,52 @@
     </main>
   </div>
 
-  <!-- Save Roast Modal -->
+  <!-- Save / Edit Roast Modal -->
   <div id="modal-save" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-save"></div>
     <div class="modal-box card">
-      <h3>💾 儲存烘焙紀錄</h3>
+      <h3 id="modal-save-title">💾 儲存烘焙紀錄</h3>
       <form id="form-save-roast" class="form-grid">
+        <input type="hidden" id="save-roast-id" value="" />
         <label>
-          <span>紀錄標題</span>
-          <input type="text" id="save-title" placeholder="例如：肯亞 AA 水洗 #01" required />
+          <span>紀錄標題（留空會自動以豆種與焙度命名）</span>
+          <input type="text" id="save-title" placeholder="例如：肯亞 雙重水洗 · 涅里 AA #01" />
         </label>
+
         <div class="form-row-2">
           <label>
-            <span>豆種／產區</span>
-            <input type="text" id="save-bean" placeholder="肯亞 AA SL28" />
+            <span>🌍 1. 國家（可選或自訂）</span>
+            <div class="combo-wrap" data-combo="countries">
+              <input type="text" id="save-country" placeholder="選擇或輸入國家" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開國家清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
           </label>
           <label>
-            <span>烘焙度</span>
-            <input type="text" id="save-level" placeholder="中焙" />
+            <span>🧪 2. 處理法（可選或自訂）</span>
+            <div class="combo-wrap" data-combo="processes">
+              <input type="text" id="save-process" placeholder="選擇或輸入處理法" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開處理法清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
           </label>
         </div>
+
+        <div class="form-row-2">
+          <label>
+            <span>🏡 3. 莊園／名稱（可選歷史或輸入）</span>
+            <div class="combo-wrap" data-combo="farms">
+              <input type="text" id="save-farm" placeholder="例如：涅里 AA SL28 / 翡翠莊園" autocomplete="off" />
+              <button type="button" class="combo-toggle" title="展開歷史莊園清單" tabindex="-1">▾</button>
+              <div class="combo-menu hidden"></div>
+            </div>
+          </label>
+          <label>
+            <span>🔥 烘焙度</span>
+            <input type="text" id="save-level" placeholder="淺焙 / 中淺焙 / 中焙 / 深焙" />
+          </label>
+        </div>
+
         <div class="form-row-2">
           <label>
             <span>生豆重量 (g)</span>
@@ -424,7 +479,7 @@
         </label>
         <div class="modal-actions">
           <button type="button" class="btn btn-outline" data-close="modal-save">取消</button>
-          <button type="submit" class="btn btn-primary">確認儲存</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-submit">確認儲存</button>
         </div>
       </form>
     </div>

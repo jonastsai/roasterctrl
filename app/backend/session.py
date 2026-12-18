@@ -13,7 +13,7 @@ from .drivers.base import BaseRoasterDriver, RoasterTelemetry
 from .drivers.simulator import SimulatorRoasterDriver
 from .drivers.skycommand import SkyCommandHardwareDriver
 from .profiles import get_profile_by_id
-from .storage import RoastStorage
+from .storage import RoastStorage, compose_bean_name
 
 
 class RoastSessionManager:
@@ -76,7 +76,10 @@ class RoastSessionManager:
         # Live metadata for current batch
         self.batch_meta: Dict[str, Any] = {
             "title": "",
-            "bean_name": "肯亞 AA / AB (SL28, SL34)",
+            "bean_country": "肯亞",
+            "bean_process": "雙重水洗",
+            "bean_farm": "AA / AB (SL28, SL34)",
+            "bean_name": "肯亞 · 雙重水洗 · AA / AB (SL28, SL34)",
             "roast_level": "中焙",
             "green_weight_g": 350,
             "roasted_weight_g": 0,
@@ -172,7 +175,15 @@ class RoastSessionManager:
             "curve": profile["curve"],
         }
         self.preheat_target = float(profile["charge_temp"])
-        self.batch_meta["bean_name"] = profile["bean_type"]
+        country = profile.get("origin", "").split("(")[0].strip()
+        process = profile.get("process", "").split("(")[0].strip()
+        farm = profile.get("bean_type", "").strip()
+        if country and farm.startswith(country):
+            farm = farm[len(country):].strip()
+        self.batch_meta["bean_country"] = country
+        self.batch_meta["bean_process"] = process
+        self.batch_meta["bean_farm"] = farm
+        self.batch_meta["bean_name"] = compose_bean_name(country, process, farm, fallback=profile["bean_type"])
         self.batch_meta["roast_level"] = profile["roast_level_label"]
         self.batch_meta["green_weight_g"] = profile["batch_size_g"]
         self._last_applied_stage_idx = -1
@@ -415,6 +426,14 @@ class RoastSessionManager:
     def save_current_roast(self, meta_override: Optional[Dict[str, Any]] = None) -> int:
         if meta_override:
             self.batch_meta.update({k: v for k, v in meta_override.items() if v is not None})
+        country = (self.batch_meta.get("bean_country") or "").strip()
+        process = (self.batch_meta.get("bean_process") or "").strip()
+        farm = (self.batch_meta.get("bean_farm") or "").strip()
+        combined_bean = compose_bean_name(
+            country, process, farm, fallback=self.batch_meta.get("bean_name", "")
+        )
+        self.batch_meta["bean_name"] = combined_bean
+
         metrics = self._compute_metrics()
         charge_ev = self.events.get("CHARGE")
         drop_ev = self.events.get("DROP")
@@ -424,12 +443,15 @@ class RoastSessionManager:
             else (int(self.samples[-1]["t"]) if self.samples else int(self.elapsed_sec))
         )
         title = self.batch_meta.get("title") or (
-            f"{self.batch_meta.get('bean_name', '烘焙')} ({self.batch_meta.get('roast_level', '')})"
+            f"{combined_bean or '烘焙'} ({self.batch_meta.get('roast_level', '')})"
         )
         payload = {
             "created_at": time.time(),
             "title": title.strip(),
-            "bean_name": self.batch_meta.get("bean_name", ""),
+            "bean_country": country,
+            "bean_process": process,
+            "bean_farm": farm,
+            "bean_name": combined_bean,
             "roast_level": self.batch_meta.get("roast_level", ""),
             "mode": self.driver.mode,
             "profile_id": self.ghost["id"] if self.ghost else "",

@@ -282,6 +282,124 @@ html, body {
 .comm-rx { color: #34d399; }
 .comm-err { color: #fb7185; font-weight: 700; }
 
+/* ---- 3-Part Bean Editor & Searchable ComboBox ---- */
+.badge-bean {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  white-space: nowrap;
+}
+.batch-bean-row {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 9px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--border);
+}
+.bean-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 165px;
+  min-width: 150px;
+}
+.bean-field-wide {
+  flex: 1.8 1 240px;
+}
+.bf-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-weight: 600;
+}
+.combo-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.combo-wrap input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 28px 6px 9px;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  outline: none;
+}
+.combo-wrap input:focus {
+  border-color: var(--amber);
+}
+.combo-toggle {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.combo-toggle:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.combo-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 160;
+  background: var(--surface-2);
+  border: 1px solid var(--amber);
+  border-radius: 9px;
+  max-height: 220px;
+  overflow-y: auto;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+}
+.combo-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.combo-opt:hover {
+  background: var(--amber-dim);
+  color: #fde68a;
+}
+.combo-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bean-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 5px 0 7px;
+}
+.modal-box {
+  max-width: 540px;
+}
+
 .view { display: none; }
 .view.active { display: block; }
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .profiles import get_all_profiles, get_profile_by_id
 from .session import RoastSessionManager
-from .storage import RoastStorage
+from .storage import RoastStorage, compose_bean_name
 
 APP_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = APP_DIR / "frontend"
@@ -69,6 +69,10 @@ class SettingsRequest(BaseModel):
     preheat_target: Optional[float] = Field(None, ge=60.0, le=230.0)
     auto_schedule: Optional[bool] = None
     green_weight_g: Optional[float] = Field(None, ge=50.0, le=1000.0)
+    bean_country: Optional[str] = None
+    bean_process: Optional[str] = None
+    bean_farm: Optional[str] = None
+    roast_level: Optional[str] = None
     ntfy_topic: Optional[str] = None
 
 
@@ -90,6 +94,9 @@ class GhostRequest(BaseModel):
 class SaveRoastRequest(BaseModel):
     title: Optional[str] = None
     bean_name: Optional[str] = None
+    bean_country: Optional[str] = None
+    bean_process: Optional[str] = None
+    bean_farm: Optional[str] = None
     roast_level: Optional[str] = None
     green_weight_g: Optional[float] = None
     roasted_weight_g: Optional[float] = None
@@ -206,6 +213,20 @@ async def update_settings(req: SettingsRequest) -> Dict[str, Any]:
             await asyncio.to_thread(manager._apply_auto_schedule)
     if req.green_weight_g is not None:
         manager.batch_meta["green_weight_g"] = req.green_weight_g
+    if req.bean_country is not None:
+        manager.batch_meta["bean_country"] = req.bean_country.strip()
+    if req.bean_process is not None:
+        manager.batch_meta["bean_process"] = req.bean_process.strip()
+    if req.bean_farm is not None:
+        manager.batch_meta["bean_farm"] = req.bean_farm.strip()
+    if req.roast_level is not None:
+        manager.batch_meta["roast_level"] = req.roast_level.strip()
+    if any(v is not None for v in (req.bean_country, req.bean_process, req.bean_farm)):
+        manager.batch_meta["bean_name"] = compose_bean_name(
+            manager.batch_meta.get("bean_country", ""),
+            manager.batch_meta.get("bean_process", ""),
+            manager.batch_meta.get("bean_farm", ""),
+        )
     if req.ntfy_topic is not None:
         manager.set_ntfy_topic(req.ntfy_topic)
     await manager.broadcast(include_samples=False)
@@ -363,6 +384,16 @@ async def set_ghost(req: GhostRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="無效的背景曲線參數")
     await manager.broadcast(include_samples=False)
     return manager.get_snapshot(include_samples=False)
+
+
+# ---- Bean Suggestions (Countries / Processes / Past Farms) ----
+@app.get("/api/beans/suggestions")
+async def get_bean_suggestions() -> Dict[str, Any]:
+    data = storage.get_bean_suggestions()
+    cur_farm = (manager.batch_meta.get("bean_farm") or "").strip()
+    if cur_farm and cur_farm not in data["farms"]:
+        data["farms"].insert(0, cur_farm)
+    return data
 
 
 # ---- Roast History ----
