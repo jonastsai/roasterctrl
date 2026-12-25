@@ -169,7 +169,7 @@ class BrowserRoasterSimulator {
     this.drum = 100;
     this.vent = 100;
     this.cool = 100;
-    if (this.bt <= this.cooldownTarget) {
+    if (this.bt > 0.5 && this.bt <= this.cooldownTarget) {
       this.powerOff();
     }
     this._emit(false);
@@ -300,7 +300,7 @@ class BrowserRoasterSimulator {
 
   _applyAutoSchedule() {
     if (!this.autoSchedule || !this.ghost?.stages?.length) return;
-    const t = this.elapsedSec;
+    const t = Math.floor(this.elapsedSec);
     for (let i = 0; i < this.ghost.stages.length; i++) {
       const st = this.ghost.stages[i];
       if (st.start_sec <= t && t <= st.end_sec) {
@@ -447,8 +447,9 @@ class BrowserRoasterSimulator {
         }
         if (ghostTargetBt !== null) ghostDeltaBt = Math.round((this.bt - ghostTargetBt) * 10) / 10;
       }
+      const tInt = Math.floor(this.elapsedSec);
       for (const st of this.ghost.stages || []) {
-        if (st.start_sec <= this.elapsedSec && this.elapsedSec <= st.end_sec) {
+        if (st.start_sec <= tInt && tInt <= st.end_sec) {
           activeStage = st;
           break;
         }

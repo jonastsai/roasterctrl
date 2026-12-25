@@ -2,12 +2,13 @@
 
 const state = {
   cloud_mode: true,
+  ws_connected: false,
   bridge_online: false,
   bridge_device_id: "",
   localSimActive: false,
   activeView: "console",
   phase: "IDLE",
-  preheat_target: 200,
+  preheat_target: 188,
   preheat_ready: false,
   cooldown_target: 60,
   auto_schedule: true,
@@ -73,6 +74,8 @@ const state = {
 
 let ws = null;
 let wsPingTimer = null;
+let wsConsecutiveFailures = 0;
+let wsAuthBlocked = false;
 let browserSim = null;
 let lastCloudSnap = null;
 let draggingSlider = null;
@@ -181,57 +184,52 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
-let _pinModalOpen = false;
-function showPinUnlockModal(errorMsg = "") {
-  let modal = document.getElementById("roaster-pin-modal");
+let _sessionModalOpen = false;
+function showSessionExpiredModal(detail = "") {
+  wsAuthBlocked = true;
+  if (ws) {
+    try { ws.close(); } catch (_) {}
+  }
+  let modal = document.getElementById("roaster-session-modal");
   if (!modal) {
     modal = document.createElement("div");
-    modal.id = "roaster-pin-modal";
+    modal.id = "roaster-session-modal";
     modal.style.cssText =
       "position:fixed;inset:0;z-index:9999;background:rgba(10,14,22,0.88);display:flex;align-items:center;justify-content:center;padding:20px;";
     modal.innerHTML = `
-      <div style="width:100%;max-width:340px;background:#182132;border:1px solid #334155;border-radius:16px;padding:22px;color:#f1f5f9;font-family:system-ui,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,0.5)">
-        <h3 style="margin:0 0 8px;font-size:18px">🔒 黑武士烘豆機解鎖</h3>
-        <p style="margin:0 0 14px;font-size:13px;color:#94a3b8;line-height:1.5">請輸入本機啟動時顯示的 6 碼 PIN（儲存在 <code>~/.config/meetate/roaster_pin</code>）。解鎖後本裝置 30 天內可一鍵控制與緊急停止。</p>
-        <form id="roaster-pin-form" style="display:flex;flex-direction:column;gap:10px">
-          <input id="roaster-pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="輸入 6 碼 PIN" required style="padding:11px 12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff;font-size:16px;letter-spacing:4px;text-align:center" />
-          <div id="roaster-pin-err" style="font-size:12px;color:#fca5a5;min-height:16px"></div>
-          <button type="submit" style="padding:11px;border-radius:10px;border:0;background:#3b82f6;color:#fff;font-weight:700;font-size:14px;cursor:pointer">解鎖控制台</button>
-        </form>
+      <div style="width:100%;max-width:380px;background:#182132;border:1px solid #334155;border-radius:16px;padding:22px;color:#f1f5f9;font-family:system-ui,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,0.5)">
+        <h3 style="margin:0 0 8px;font-size:18px">🔐 登入工作階段已過期</h3>
+        <p id="roaster-session-msg" style="margin:0 0 16px;font-size:13px;color:#94a3b8;line-height:1.6">登入工作階段已過期，請重新整理或前往 auth.meetate.cc 重新登入。</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button id="roaster-session-reload" type="button" style="flex:1;padding:10px 12px;border-radius:10px;border:0;background:#d97706;color:#fff;font-weight:700;font-size:13px;cursor:pointer">↻ 重新整理</button>
+          <a href="https://auth.meetate.cc" style="flex:1;text-align:center;text-decoration:none;padding:10px 12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#e2e8f0;font-weight:700;font-size:13px">前往 auth.meetate.cc 登入</a>
+        </div>
       </div>
     `;
     document.body.appendChild(modal);
-    const form = modal.querySelector("#roaster-pin-form");
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const input = modal.querySelector("#roaster-pin-input");
-      const errEl = modal.querySelector("#roaster-pin-err");
-      errEl.textContent = "";
-      try {
-        const resp = await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin: input.value.trim() }),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          errEl.textContent = data.detail || "PIN 碼錯誤";
-          input.select();
-          return;
-        }
-        modal.remove();
-        _pinModalOpen = false;
-        location.reload();
-      } catch (err) {
-        errEl.textContent = err.message || "網路錯誤";
-      }
-    });
+    modal.querySelector("#roaster-session-reload")?.addEventListener("click", () => location.reload());
   }
-  const errEl = modal.querySelector("#roaster-pin-err");
-  if (errEl && errorMsg) errEl.textContent = errorMsg;
-  _pinModalOpen = true;
-  const input = modal.querySelector("#roaster-pin-input");
-  if (input) setTimeout(() => input.focus(), 50);
+  const msgEl = modal.querySelector("#roaster-session-msg");
+  if (msgEl) {
+    msgEl.textContent = detail
+      ? `登入工作階段已過期（${detail}），請重新整理或前往 auth.meetate.cc 登入。`
+      : "登入工作階段已過期，請重新整理或前往 auth.meetate.cc 登入。";
+  }
+  _sessionModalOpen = true;
+}
+
+function isAuthExpiredResponse(status, data) {
+  return status === 401 || (status === 404 && data && data.error === "not_found");
+}
+
+function updateConnDot() {
+  const dot = $("conn-dot");
+  if (!dot) return;
+  dot.classList.toggle("online", !!state.ws_connected);
+  dot.classList.remove("hw");
+  dot.title = state.ws_connected
+    ? "瀏覽器已連上 Cloudflare 雲端即時通道"
+    : "雲端即時連線中斷，正在重新連線...";
 }
 
 async function api(url, method = "GET", body = null) {
@@ -242,9 +240,9 @@ async function api(url, method = "GET", body = null) {
   }
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    showPinUnlockModal(data.detail || "請輸入 PIN 碼解鎖");
-    throw new Error(data.detail || "需要 PIN 碼解鎖");
+  if (isAuthExpiredResponse(res.status, data)) {
+    showSessionExpiredModal(data.detail || "");
+    throw new Error("登入工作階段已過期，請重新整理或前往 auth.meetate.cc 登入");
   }
   if (!res.ok) {
     throw new Error(data.detail || `請求失敗 (${res.status})`);
@@ -254,10 +252,15 @@ async function api(url, method = "GET", body = null) {
 
 // ---- WebSocket Connection ----
 function connectWS() {
+  if (wsAuthBlocked) return;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  let opened = false;
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
-    $("conn-dot").classList.add("online");
+    opened = true;
+    wsConsecutiveFailures = 0;
+    state.ws_connected = true;
+    updateConnDot();
     clearInterval(wsPingTimer);
     wsPingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -281,6 +284,7 @@ function connectWS() {
         }
         loadBeanSuggestions();
         loadGreenBeans();
+        loadBatches();
         if (document.getElementById("view-history")?.classList.contains("active")) {
           loadHistory();
         }
@@ -291,14 +295,30 @@ function connectWS() {
       console.error(e);
     }
   };
-  ws.onclose = (ev) => {
+  ws.onclose = async (ev) => {
     clearInterval(wsPingTimer);
-    $("conn-dot").classList.remove("online");
-    if (ev && ev.code === 4401) {
-      if (!_pinModalOpen) showPinUnlockModal("請輸入 PIN 碼解鎖");
+    state.ws_connected = false;
+    updateConnDot();
+    if (wsAuthBlocked) return;
+    if (ev && (ev.code === 4401 || ev.code === 1008)) {
+      if (!_sessionModalOpen) showSessionExpiredModal("WebSocket 驗證失效");
       return;
     }
-    setTimeout(connectWS, 2000);
+    if (!opened) {
+      wsConsecutiveFailures += 1;
+      if (wsConsecutiveFailures >= 3) {
+        try {
+          const probe = await fetch("/api/device", { cache: "no-store" });
+          const pdata = await probe.json().catch(() => ({}));
+          if (isAuthExpiredResponse(probe.status, pdata)) {
+            showSessionExpiredModal("SSO 認證已過期");
+            return;
+          }
+        } catch (_) {}
+      }
+    }
+    const delay = Math.min(10000, 2000 * Math.max(1, wsConsecutiveFailures));
+    setTimeout(connectWS, delay);
   };
 }
 
@@ -316,11 +336,34 @@ function applyServerState(msg, fromLocalSim = false) {
     if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
     if ("active_batch_id" in msg) state.active_batch_id = msg.active_batch_id;
     if ("last_saved_roast_id" in msg) state.last_saved_roast_id = msg.last_saved_roast_id;
-    // If browser offline simulator is running, keep cloud inventory/badges synced but don't overwrite live sim chart
+    // If browser offline simulator is running, keep cloud inventory/badges/target synced without overwriting live sim chart
     if (state.localSimActive) {
-      if (msg.batch_meta && browserSim) browserSim.batchMeta = { ...msg.batch_meta };
-      if ("ghost" in msg && browserSim && browserSim.phase === "IDLE") browserSim.ghost = msg.ghost;
+      if (msg.batch_meta) {
+        state.batch_meta = { ...msg.batch_meta };
+        if (browserSim) browserSim.batchMeta = { ...msg.batch_meta };
+      }
+      if (browserSim && browserSim.phase === "IDLE") {
+        if ("ghost" in msg) {
+          browserSim.ghost = msg.ghost;
+          state.ghost = msg.ghost;
+        }
+        if ("preheat_target" in msg && msg.preheat_target != null) {
+          browserSim.preheatTarget = Number(msg.preheat_target);
+          state.preheat_target = browserSim.preheatTarget;
+        }
+        if ("auto_schedule" in msg && msg.auto_schedule !== undefined) {
+          browserSim.autoSchedule = !!msg.auto_schedule;
+          state.auto_schedule = browserSim.autoSchedule;
+        }
+      }
       renderLiveUI();
+      drawRoastChart($("roast-canvas"), {
+        samples: state.samples,
+        ghost: state.ghost,
+        events: state.events,
+        hoverX: state.hoverX,
+        interactive: true,
+      });
       return;
     }
   }
@@ -377,10 +420,7 @@ function renderLiveUI() {
   //   3. online           : Full chain Cloud <-> RPI <-> TC4 Black Knight connected
   const isSim = state.localSimActive || t.mode === "simulator";
   const bridgeOnline = !state.cloud_mode || state.bridge_online;
-  const hwConnected = bridgeOnline && !!t.connected;
-  const dot = $("conn-dot");
-  dot.classList.toggle("online", isSim || bridgeOnline);
-  dot.classList.toggle("hw", !isSim && hwConnected);
+  updateConnDot();
 
   const hwBadge = $("hw-status-badge");
   if (isSim) {
@@ -475,7 +515,8 @@ function renderLiveUI() {
   // Mini live readout: on non-console tabs, only show when actively heating/roasting/cooling
   const miniEl = $("mini-live");
   if (miniEl) {
-    const showMini = state.activeView === "console" || isSim || state.phase !== "IDLE";
+    const isActivePhase = ["PREHEAT", "ROASTING", "COOLING", "COOLDOWN"].includes(state.phase);
+    const showMini = state.activeView === "console" || isActivePhase;
     miniEl.classList.toggle("hidden", !showMini);
   }
   $("mini-bt").textContent = `${t.bt.toFixed(1)}°C`;
@@ -1117,7 +1158,8 @@ function renderProfileDetail() {
 
   $("btn-load-profile-ghost").addEventListener("click", async () => {
     try {
-      await api("/api/ghost", "POST", { source: "preset", id: p.id });
+      const snap = await api("/api/ghost", "POST", { source: "preset", id: p.id });
+      if (snap) applyServerState(snap, false);
       showToast(`已載入背景曲線：${p.name}`);
       switchView("console");
     } catch (e) {
@@ -1418,13 +1460,13 @@ function openBatchModal(existing = null) {
   $("batch-country-input").value = existing ? (existing.bean_country || "") : "";
   $("batch-process-input").value = existing ? (existing.bean_process || "") : "";
   $("batch-farm-input").value = existing ? (existing.bean_farm || "") : "";
-  const w = existing ? (existing.green_weight_g || 350) : 350;
+  const w = existing ? (existing.green_weight_g || 320) : 320;
   $("batch-weight-input").value = w;
   syncWeightPresetActive(w);
   const selProf = state.profiles.find((p) => p.id === $("batch-profile-select").value);
   $("batch-preheat-input").value = existing
-    ? Math.round(existing.preheat_target || 200)
-    : (selProf ? selProf.charge_temp : 200);
+    ? Math.round(existing.preheat_target || 188)
+    : (selProf ? selProf.charge_temp : 188);
   $("batch-notes-input").value = existing ? (existing.notes || "") : "";
   setTagManageMode(false);
   $("modal-batch").classList.remove("hidden");
@@ -1439,7 +1481,17 @@ async function loadBatches() {
 async function launchBatch(batchId, startPreheat) {
   try {
     const res = await api(`/api/batches/${batchId}/start`, "POST", { start_preheat: startPreheat });
-    if (res?.warning) {
+    if (res?.state) {
+      applyServerState(res.state, false);
+    }
+    if (state.localSimActive && browserSim) {
+      if (startPreheat) {
+        browserSim.startPreheat(browserSim.preheatTarget);
+        showToast(`🔥 [模擬] 已載入批次並開始自動預熱至 ${Math.round(browserSim.preheatTarget)}°C！`);
+      } else {
+        showToast("📌 [模擬] 已載入批次參數至模擬控制台！");
+      }
+    } else if (res?.warning) {
       showToast(res.warning);
     } else {
       showToast(startPreheat ? "🔥 已載入批次並開始自動預熱！" : "📌 已載入批次參數至控制台！");
@@ -1491,7 +1543,7 @@ function renderBatchList() {
             <div class="batch-meta-line">
               <span>⚖️ <b>${b.green_weight_g}g</b></span>
               <span>📈 ${escapeHtml(b.profile_name || "純手動模式")}</span>
-              <span>🔥 入豆 <b>${Math.round(b.preheat_target || 200)}°C</b></span>
+              <span>🔥 入豆 <b>${Math.round(b.preheat_target || 188)}°C</b></span>
               ${b.notes ? `<span class="muted">📝 ${escapeHtml(b.notes)}</span>` : ""}
             </div>
           </div>
@@ -1694,7 +1746,8 @@ function renderGreenBeansView() {
     const bean = state.greenBeans.find((x) => x.id === id);
     card.querySelector(".gb-select-live")?.addEventListener("click", async () => {
       try {
-        await api(`/api/green_beans/${id}/select`, "POST", { apply_profile: true });
+        const res = await api(`/api/green_beans/${id}/select`, "POST", { apply_profile: true });
+        if (res?.state) applyServerState(res.state, false);
         showToast(`🌱 已選取「${bean.bean_name}」為本鍋豆種（剩 ${Math.round(bean.remaining_weight_g)}g，下豆自動扣庫存）`);
         switchView("console");
       } catch (err) {
@@ -1847,7 +1900,7 @@ function openRoastModalForEdit(roast) {
   $("save-process").value = roast.bean_process || "";
   $("save-farm").value = roast.bean_farm || (!roast.bean_country && !roast.bean_process ? (roast.bean_name || "") : "");
   $("save-level").value = roast.roast_level || "";
-  $("save-green-g").value = roast.green_weight_g || 350;
+  $("save-green-g").value = roast.green_weight_g || 320;
   $("save-roasted-g").value = roast.roasted_weight_g || 0;
   $("save-notes").value = roast.notes || "";
   setTagManageMode(false);
@@ -1934,7 +1987,8 @@ async function selectHistoryItem(id) {
     openRoastModalForEdit(roast);
   });
   $("btn-hist-ghost").addEventListener("click", async () => {
-    await api("/api/ghost", "POST", { source: "history", id: String(roast.id) });
+    const snap = await api("/api/ghost", "POST", { source: "history", id: String(roast.id) });
+    if (snap) applyServerState(snap, false);
     showToast(`已載入歷史曲線：${roast.title}`);
     switchView("console");
   });
@@ -1983,12 +2037,13 @@ function switchView(viewName) {
 async function sendControl(payload) {
   if (state.localSimActive && browserSim) {
     browserSim.control(payload);
-    return;
+    return { ok: true };
   }
   try {
-    await api("/api/control", "POST", payload);
+    return await api("/api/control", "POST", payload);
   } catch (e) {
     showToast(`控制失敗：${e.message}`);
+    return null;
   }
 }
 
@@ -2048,19 +2103,11 @@ function setupBindings() {
     $("modal-notify").classList.remove("hidden");
     try {
       const dev = await api("/api/device");
-      const lines = dev.cloud_mode
-        ? [
-            `雲端固定網址：${dev.url}`,
-            `樹莓派 Bridge 狀態：${dev.bridge_online ? "🟢 在線連線中" : "🔌 目前離線"}`,
-            `裝置識別 ID：${dev.device_id}`,
-          ]
-        : [
-            `固定網址：${dev.url}`,
-            `裝置識別 ID：${dev.device_id}${dev.dual_link ? "（有線＋Wi-Fi 同時連線，已辨識為同一台裝置）" : ""}`,
-            ...(dev.interfaces || []).map(
-              (i) => `• ${i.type === "wifi" ? "Wi-Fi 無線" : i.type === "ethernet" ? "有線區網" : i.name} (${i.name}): http://${i.ip}:${dev.port}`
-            ),
-          ];
+      const lines = [
+        `雲端固定網址：${dev.url || location.origin}`,
+        `樹莓派 Bridge 狀態：${dev.bridge_online ? "🟢 在線連線中" : "🔌 目前離線"}`,
+        `裝置識別 ID：${dev.device_id || "—"}`,
+      ];
       $("device-net-info").textContent = lines.join("\n");
     } catch (_) {}
   };
@@ -2143,16 +2190,20 @@ function setupBindings() {
     pendingManualControl = null;
     $("modal-manual-confirm").classList.add("hidden");
     if (payload) {
-      await sendControl(payload);
-      showToast("✋ 已切換為手動模式並套用設定");
+      const res = await sendControl(payload);
+      if (res) {
+        showToast("✋ 已切換為手動模式並套用設定");
+      }
     }
   });
 
   // Auxiliary toggle switches
   $("btn-drum").addEventListener("click", async () => {
     const next = !(state.telemetry.drum > 0);
-    await sendControl({ drum: next });
-    showToast(`滾筒馬達已${next ? "開啟" : "關閉"}`);
+    const res = await sendControl({ drum: next });
+    if (res) {
+      showToast(`滾筒馬達已${next ? "開啟" : "關閉"}`);
+    }
   });
 
   $("btn-filter-toggle").addEventListener("click", async () => {
@@ -2336,11 +2387,11 @@ function setupBindings() {
       bean_country: $("batch-country-input").value.trim(),
       bean_process: $("batch-process-input").value.trim(),
       bean_farm: $("batch-farm-input").value.trim(),
-      green_weight_g: Number($("batch-weight-input").value) || 350,
+      green_weight_g: Number($("batch-weight-input").value) || 320,
       profile_id: profileId,
       profile_name: prof ? prof.name : "",
       roast_level: prof ? prof.roast_level_label : "",
-      preheat_target: Number($("batch-preheat-input").value) || 200,
+      preheat_target: Number($("batch-preheat-input").value) || 188,
       notes: $("batch-notes-input").value.trim(),
     };
     try {
@@ -2474,19 +2525,8 @@ function setupBindings() {
         return;
       }
       try {
-        const res = await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
-        if (ev === "DROP" && res?.event?.saved_roast_id) {
-          const ded = res.event.inventory_deducted;
-          if (ded) {
-            const remTxt = ded.depleted
-              ? "已用完（0g，已自動移出可選豆種）"
-              : `剩餘 ${Math.round(ded.remaining_g)}g`;
-            showToast(`❄️ 已下豆存檔 #${res.event.saved_roast_id}！自動扣庫存 ${Math.round(ded.deducted_g)}g（${remTxt}）`);
-          } else {
-            showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
-          }
-          await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
-        } else if (ev === "DROP") {
+        await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
+        if (ev === "DROP") {
           showToast("❄️ 已送出下豆冷卻指令，正在同步存檔至雲端...");
         } else {
           showToast(`已標記事件：${btn.textContent.trim()}`);
@@ -2520,28 +2560,22 @@ function setupBindings() {
     showToast("已清除背景參考曲線");
   });
 
-  // Simulator bar buttons (Pure Browser Offline Simulator in Cloud Mode)
+  // Simulator bar buttons (Pure Browser Offline Simulator)
   document.querySelectorAll(".speed-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const spd = Number(btn.dataset.speed);
       if (state.localSimActive && browserSim) {
         browserSim.setSimSpeed(spd);
         showToast(`🧪 模擬倍速已設為 ${spd}x`);
-        return;
       }
-      await api("/api/sim", "POST", { sim_speed: spd });
-      showToast(`模擬倍速已設為 ${spd}x`);
     });
   });
-  $("btn-fast-preheat").addEventListener("click", async () => {
+  $("btn-fast-preheat").addEventListener("click", () => {
     const target = Number($("inp-preheat-target").value) || state.ghost?.charge_temp || 188;
     if (state.localSimActive && browserSim) {
       browserSim.fastPreheat(target);
       showToast(`⚡ [模擬] 已快速預熱至 ${target}°C，可立即按「入豆 Charge」`);
-      return;
     }
-    await api("/api/sim", "POST", { fast_preheat_temp: target });
-    showToast(`⚡ 已快速預熱至 ${target}°C，準備好即可按「入豆 Charge」`);
   });
 
   // Chart mouse hover
@@ -2609,7 +2643,7 @@ function setupBindings() {
       bean_process: process,
       bean_farm: farm,
       roast_level: level,
-      green_weight_g: Number($("save-green-g").value) || 350,
+      green_weight_g: Number($("save-green-g").value) || 320,
       roasted_weight_g: Number($("save-roasted-g").value) || 0,
       notes: $("save-notes").value.trim(),
     };
@@ -2633,59 +2667,25 @@ function setupBindings() {
     }
   });
 
-  // Simulator Toggle Switch (Pure Browser Offline Simulator in Cloud Mode)
+  // Simulator Toggle Switch (Pure Browser Offline Simulator)
   $("btn-sim-toggle").addEventListener("click", async () => {
-    if (state.cloud_mode) {
-      if (!state.localSimActive) {
-        if (!browserSim && window.BrowserRoasterSimulator) {
-          browserSim = new window.BrowserRoasterSimulator((snap) => applyServerState(snap, true));
-        }
-        state.localSimActive = true;
-        browserSim.start(state.ghost, state.batch_meta, state.preheat_target, state.auto_schedule);
-        showToast("🧪 已開啟純瀏覽器離線模擬（不影響實體烘豆機與庫存）");
-      } else {
-        state.localSimActive = false;
-        if (browserSim) browserSim.stop();
-        if (lastCloudSnap) {
-          applyServerState(lastCloudSnap, false);
-        } else {
-          const fresh = await api("/api/state").catch(() => null);
-          if (fresh) applyServerState(fresh, false);
-        }
-        showToast("🔥 已切回實體烘豆機連線模式");
+    if (!state.localSimActive) {
+      if (!browserSim && window.BrowserRoasterSimulator) {
+        browserSim = new window.BrowserRoasterSimulator((snap) => applyServerState(snap, true));
       }
-      return;
-    }
-    const currentlySim = state.telemetry.mode === "simulator";
-    if (!currentlySim) {
-      try {
-        await api("/api/mode", "POST", { mode: "simulator" });
-        showToast("🧪 已開啟模擬模式（實體烘豆機已安全送出 OFF）");
-      } catch (err) {
-        showToast(err.message);
+      state.localSimActive = true;
+      browserSim.start(state.ghost, state.batch_meta, state.preheat_target, state.auto_schedule);
+      showToast("🧪 已開啟純瀏覽器離線模擬（不影響實體烘豆機與庫存）");
+    } else {
+      state.localSimActive = false;
+      if (browserSim) browserSim.stop();
+      const fresh = await api("/api/state").catch(() => null);
+      if (fresh) {
+        applyServerState(fresh, false);
+      } else if (lastCloudSnap) {
+        applyServerState(lastCloudSnap, false);
       }
-      return;
-    }
-    $("modal-mode-title").textContent = "🔥 關閉模擬模式，切換至實體烘豆機";
-    $("modal-mode-desc").textContent =
-      "關閉模擬模式後將直接連線 RPI 序列埠控制真實黑武士烘豆機（連線初期所有火力／馬達會先歸零）。請確認機台周圍安全！";
-    $("modal-port-wrap").classList.remove("hidden");
-    $("input-serial-port").value = state.telemetry.port && state.telemetry.port !== "SIMULATOR" ? state.telemetry.port : "/dev/ttyUSB0";
-    $("btn-confirm-mode").dataset.targetMode = "hardware";
-    $("modal-mode").classList.remove("hidden");
-  });
-
-  $("btn-confirm-mode").addEventListener("click", async (e) => {
-    const targetMode = e.currentTarget.dataset.targetMode;
-    try {
-      await api("/api/mode", "POST", {
-        mode: targetMode,
-        port: $("input-serial-port").value.trim() || "/dev/ttyUSB0",
-      });
-      $("modal-mode").classList.add("hidden");
-      showToast(targetMode === "hardware" ? "🔥 已連線至實體烘豆機！" : "🧪 已切換回模擬模式");
-    } catch (err) {
-      showToast(err.message);
+      showToast("🔥 已切回實體烘豆機連線模式");
     }
   });
 
@@ -2709,23 +2709,13 @@ function setupBindings() {
 
 // ---- Boot ----
 (async function init() {
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  }
   setupBindings();
   await Promise.all([loadProfiles(), loadBeanSuggestions()]);
   try {
     const [initial, dev] = await Promise.all([api("/api/state"), api("/api/device").catch(() => null)]);
     applyServerState(initial);
     if (dev) {
-      if (dev.cloud_mode) {
-        $("brand-device-sub").textContent = `${dev.mdns_host} · Cloudflare 雲端控制台`;
-      } else {
-        const nics = (dev.interfaces || [])
-          .map((i) => (i.type === "wifi" ? "Wi-Fi" : i.type === "ethernet" ? "有線" : i.name))
-          .join("+");
-        $("brand-device-sub").textContent = `${dev.mdns_host}:${dev.port} · ${nics || "LAN"} · ID:${dev.device_id.slice(0, 6)}`;
-      }
+      $("brand-device-sub").textContent = `${dev.mdns_host || location.host} · Cloudflare 雲端控制台`;
     }
   } catch (e) {
     console.error(e);

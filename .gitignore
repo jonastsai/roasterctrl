@@ -2,6 +2,9 @@
 rpi.conf
 .env
 .env.*
+.dev.vars
+cf_worker/.dev.vars
+*.secret
 app/deploy_rpi.py
 app/bridge/deploy_bridge.py
 app/bridge/pending_roasts.json

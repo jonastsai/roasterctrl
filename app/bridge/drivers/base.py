@@ -25,7 +25,7 @@ class RoasterTelemetry:
 
 
 class BaseRoasterDriver(ABC):
-    """Abstract interface for both Simulator and real SkyCommand/Module B hardware."""
+    """Abstract interface for both Simulator and real SkyCommand / TC4 控制器 hardware."""
 
     mode: str = "base"
 

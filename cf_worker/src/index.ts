@@ -46,10 +46,25 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
+class BadJsonError extends Error {
+  constructor() {
+    super("請求內容不是有效的 JSON 格式");
+  }
+}
+
 async function readJson(request: Request): Promise<Record<string, any>> {
   const txt = await request.text();
   if (!txt.trim()) return {};
-  return JSON.parse(txt) as Record<string, any>;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(txt);
+  } catch {
+    throw new BadJsonError();
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new BadJsonError();
+  }
+  return parsed as Record<string, any>;
 }
 
 function getHubStub(env: Env): DurableObjectStub {
@@ -95,6 +110,10 @@ export default {
 
     // ---- 3. Live Browser WebSocket ----
     if (path === "/ws") {
+      const origin = request.headers.get("Origin");
+      if (!origin || origin !== url.origin) {
+        return jsonResp({ detail: "Forbidden WebSocket origin" }, 403);
+      }
       return getHubStub(env).fetch(request);
     }
 
@@ -182,7 +201,8 @@ export default {
         const body = await readJson(request);
         const topic = await getPref(env.DB, "ntfy_topic", "");
         if (!topic) return jsonResp({ detail: "請先輸入 ntfy 推播頻道名稱" }, 400);
-        const delay = Math.max(0, Math.min(30, Number(body.delay_sec || 0)));
+        const rawDelay = Number(body.delay_sec ?? 0);
+        const delay = Number.isFinite(rawDelay) ? Math.max(0, Math.min(30, rawDelay)) : 0;
         if (delay > 0) {
           ctx.waitUntil(
             new Promise<void>((res) => setTimeout(res, delay * 1000)).then(() =>
@@ -329,7 +349,7 @@ export default {
 
       // Roast Batches
       if (path === "/api/batches" && method === "GET") {
-        const st = (await (await hubCall(env, "/internal/state?samples=0", "GET")).json()) as any;
+        const st = (await (await hubCall(env, "/internal/state?samples=0&probe=0", "GET")).json()) as any;
         return jsonResp({
           batches: await listBatches(env.DB),
           active_batch_id: st.active_batch_id ?? null,
@@ -445,8 +465,11 @@ export default {
 
       return jsonResp({ detail: "Not Found" }, 404);
     } catch (err) {
+      if (err instanceof BadJsonError) {
+        return jsonResp({ detail: err.message }, 400);
+      }
       console.error(JSON.stringify({ level: "error", path, err: String(err) }));
-      return jsonResp({ detail: String(err) }, 500);
+      return jsonResp({ detail: "伺服器內部錯誤，請稍後再試" }, 500);
     }
   },
 };

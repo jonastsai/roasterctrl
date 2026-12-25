@@ -23,6 +23,18 @@ export const DEFAULT_FARM_TAGS = [
   "塔拉珠",
 ];
 
+function finiteNum(val: unknown, fallback: number): number {
+  if (val === undefined || val === null || val === "") return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function finiteIntOrNull(val: unknown): number | null {
+  if (val === undefined || val === null || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) && Number.isInteger(n) ? n : null;
+}
+
 export function splitFarmTokens(raw: string | null | undefined): string[] {
   return String(raw || "")
     .split(/[\s,，、·]+/)
@@ -43,9 +55,49 @@ export function composeBeanName(
   return String(fallback || "").trim();
 }
 
+function buildBeanTagStmts(
+  db: D1Database,
+  country = "",
+  process = "",
+  farm = ""
+): D1PreparedStatement[] {
+  const now = Date.now() / 1000;
+  const stmts: D1PreparedStatement[] = [];
+  const c = country.trim();
+  const p = process.trim();
+  if (c) {
+    stmts.push(
+      db
+        .prepare(
+          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
+        )
+        .bind("countries", c, now)
+    );
+  }
+  if (p) {
+    stmts.push(
+      db
+        .prepare(
+          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
+        )
+        .bind("processes", p, now)
+    );
+  }
+  splitFarmTokens(farm).forEach((tok, idx) => {
+    stmts.push(
+      db
+        .prepare(
+          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
+        )
+        .bind("farms", tok, now + idx * 0.001)
+    );
+  });
+  return stmts;
+}
+
 export async function ensureSeedTags(db: D1Database): Promise<void> {
   const row = await db.prepare("SELECT COUNT(*) AS c FROM bean_tags").first<{ c: number }>();
-  if (row && Number(row.c) > 0) return;
+  if (row && finiteNum(row.c, 0) > 0) return;
   const now = Date.now() / 1000;
   const stmts: D1PreparedStatement[] = [];
   DEFAULT_COUNTRIES.forEach((v, idx) => {
@@ -78,37 +130,7 @@ export async function addBeanTags(
   process = "",
   farm = ""
 ): Promise<void> {
-  const now = Date.now() / 1000;
-  const stmts: D1PreparedStatement[] = [];
-  const c = country.trim();
-  const p = process.trim();
-  if (c) {
-    stmts.push(
-      db
-        .prepare(
-          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
-        )
-        .bind("countries", c, now)
-    );
-  }
-  if (p) {
-    stmts.push(
-      db
-        .prepare(
-          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
-        )
-        .bind("processes", p, now)
-    );
-  }
-  splitFarmTokens(farm).forEach((tok, idx) => {
-    stmts.push(
-      db
-        .prepare(
-          "INSERT INTO bean_tags (kind, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(kind, value) DO UPDATE SET updated_at = excluded.updated_at"
-        )
-        .bind("farms", tok, now + idx * 0.001)
-    );
-  });
+  const stmts = buildBeanTagStmts(db, country, process, farm);
   if (stmts.length) await db.batch(stmts);
 }
 
@@ -178,11 +200,11 @@ export interface GreenBeanRow {
 }
 
 function enrichGreenBean(r: any): GreenBeanRow {
-  const rem = Number(r.remaining_weight_g || 0);
-  const arch = Number(r.archived || 0);
+  const rem = finiteNum(r.remaining_weight_g, 0);
+  const arch = finiteNum(r.archived, 0);
   return {
     ...r,
-    initial_weight_g: Number(r.initial_weight_g || 0),
+    initial_weight_g: finiteNum(r.initial_weight_g, 0),
     remaining_weight_g: rem,
     archived: arch,
     bean_name: composeBeanName(r.bean_country, r.bean_process, r.bean_farm),
@@ -221,8 +243,8 @@ export async function createGreenBean(
   const country = String(data.bean_country || "").trim();
   const process = String(data.bean_process || "").trim();
   const farm = splitFarmTokens(data.bean_farm).join(" ");
-  const initG = Math.max(0, Number(data.initial_weight_g ?? 990));
-  const remG = Math.max(0, Number(data.remaining_weight_g ?? initG));
+  const initG = Math.max(0, finiteNum(data.initial_weight_g, 990));
+  const remG = Math.max(0, finiteNum(data.remaining_weight_g, initG));
   const res = await db
     .prepare(
       `INSERT INTO green_beans (
@@ -264,11 +286,11 @@ export async function updateGreenBean(
     data.bean_farm !== undefined ? splitFarmTokens(data.bean_farm).join(" ") : existing.bean_farm;
   const initG =
     data.initial_weight_g !== undefined
-      ? Math.max(0, Number(data.initial_weight_g))
+      ? Math.max(0, finiteNum(data.initial_weight_g, existing.initial_weight_g))
       : existing.initial_weight_g;
   const remG =
     data.remaining_weight_g !== undefined
-      ? Math.max(0, Number(data.remaining_weight_g))
+      ? Math.max(0, finiteNum(data.remaining_weight_g, existing.remaining_weight_g))
       : existing.remaining_weight_g;
   const archived =
     data.archived !== undefined ? (data.archived ? 1 : 0) : existing.archived;
@@ -308,22 +330,44 @@ export async function adjustGreenBeanStock(
   deltaG?: number | null,
   setRemainingG?: number | null
 ): Promise<GreenBeanRow | null> {
-  const existing = await getGreenBean(db, id);
-  if (!existing) return null;
-  let newRem = existing.remaining_weight_g;
+  const now = Date.now() / 1000;
   if (setRemainingG !== undefined && setRemainingG !== null) {
-    newRem = Math.max(0, Number(setRemainingG));
-  } else if (deltaG !== undefined && deltaG !== null) {
-    newRem = Math.max(0, existing.remaining_weight_g + Number(deltaG));
+    const target = Number(setRemainingG);
+    if (!Number.isFinite(target)) return getGreenBean(db, id);
+    const clamped = Math.round(Math.max(0, target) * 10) / 10;
+    const res = await db
+      .prepare(
+        `UPDATE green_beans
+         SET updated_at = ?,
+             remaining_weight_g = ?,
+             initial_weight_g = MAX(initial_weight_g, ?),
+             archived = CASE WHEN ? > 0 THEN 0 ELSE archived END
+         WHERE id = ?`
+      )
+      .bind(now, clamped, clamped, clamped, id)
+      .run();
+    if ((res.meta?.changes || 0) === 0) return null;
+    return getGreenBean(db, id);
   }
-  const newInit = Math.max(existing.initial_weight_g, newRem);
-  const archived = newRem > 0 ? 0 : existing.archived;
-  await db
-    .prepare(
-      "UPDATE green_beans SET updated_at = ?, initial_weight_g = ?, remaining_weight_g = ?, archived = ? WHERE id = ?"
-    )
-    .bind(Date.now() / 1000, newInit, Math.round(newRem * 10) / 10, archived, id)
-    .run();
+
+  if (deltaG !== undefined && deltaG !== null) {
+    const delta = Number(deltaG);
+    if (!Number.isFinite(delta)) return getGreenBean(db, id);
+    const res = await db
+      .prepare(
+        `UPDATE green_beans
+         SET updated_at = ?,
+             remaining_weight_g = MAX(0, ROUND(remaining_weight_g + ?, 1)),
+             initial_weight_g = MAX(initial_weight_g, MAX(0, ROUND(remaining_weight_g + ?, 1))),
+             archived = CASE WHEN MAX(0, ROUND(remaining_weight_g + ?, 1)) > 0 THEN 0 ELSE archived END
+         WHERE id = ?`
+      )
+      .bind(now, delta, delta, delta, id)
+      .run();
+    if ((res.meta?.changes || 0) === 0) return null;
+    return getGreenBean(db, id);
+  }
+
   return getGreenBean(db, id);
 }
 
@@ -355,7 +399,10 @@ export async function createBatch(db: D1Database, data: Record<string, any>): Pr
   const maxRow = await db
     .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM roast_batches")
     .first<{ m: number }>();
-  const nextOrder = Number(maxRow?.m || 0) + 10;
+  const nextOrder = finiteNum(maxRow?.m, 0) + 10;
+  const greenWeight = Math.max(0, finiteNum(data.green_weight_g, 320));
+  const preheatTarget = Math.max(0, finiteNum(data.preheat_target, 188));
+  const greenBeanId = finiteIntOrNull(data.green_bean_id);
   const res = await db
     .prepare(
       `INSERT INTO roast_batches (
@@ -371,13 +418,13 @@ export async function createBatch(db: D1Database, data: Record<string, any>): Pr
       country,
       process,
       farm,
-      Number(data.green_weight_g || 320),
+      greenWeight,
       String(data.profile_id || "").trim(),
       String(data.profile_name || "").trim(),
       String(data.roast_level || "").trim(),
-      Number(data.preheat_target || 188),
+      preheatTarget,
       String(data.notes || "").trim(),
-      data.green_bean_id ?? null
+      greenBeanId
     )
     .run();
   await addBeanTags(db, country, process, farm);
@@ -397,6 +444,18 @@ export async function updateBatch(
     data.bean_process !== undefined ? String(data.bean_process || "").trim() : existing.bean_process;
   const farm =
     data.bean_farm !== undefined ? splitFarmTokens(data.bean_farm).join(" ") : existing.bean_farm;
+  const greenWeight =
+    data.green_weight_g !== undefined
+      ? Math.max(0, finiteNum(data.green_weight_g, existing.green_weight_g))
+      : existing.green_weight_g;
+  const preheatTarget =
+    data.preheat_target !== undefined
+      ? Math.max(0, finiteNum(data.preheat_target, existing.preheat_target))
+      : existing.preheat_target;
+  const roastId =
+    "roast_id" in data ? finiteIntOrNull(data.roast_id) : existing.roast_id;
+  const greenBeanId =
+    "green_bean_id" in data ? finiteIntOrNull(data.green_bean_id) : existing.green_bean_id;
   await db
     .prepare(
       `UPDATE roast_batches
@@ -410,15 +469,15 @@ export async function updateBatch(
       country,
       process,
       farm,
-      data.green_weight_g !== undefined ? Number(data.green_weight_g) : existing.green_weight_g,
+      greenWeight,
       data.profile_id !== undefined ? String(data.profile_id || "").trim() : existing.profile_id,
       data.profile_name !== undefined ? String(data.profile_name || "").trim() : existing.profile_name,
       data.roast_level !== undefined ? String(data.roast_level || "").trim() : existing.roast_level,
-      data.preheat_target !== undefined ? Number(data.preheat_target) : existing.preheat_target,
+      preheatTarget,
       data.notes !== undefined ? String(data.notes || "").trim() : existing.notes,
       data.status !== undefined ? String(data.status) : existing.status,
-      data.roast_id !== undefined ? data.roast_id : existing.roast_id,
-      "green_bean_id" in data ? data.green_bean_id : existing.green_bean_id,
+      roastId,
+      greenBeanId,
       id
     )
     .run();
@@ -432,18 +491,24 @@ export async function setBatchStatus(
   status: string,
   roastId?: number | null
 ): Promise<any | null> {
+  const safeRoastId = finiteIntOrNull(roastId);
   if (status === "active") {
+    await db.batch([
+      db
+        .prepare("UPDATE roast_batches SET status = 'pending' WHERE status = 'active' AND id != ?")
+        .bind(id),
+      db
+        .prepare("UPDATE roast_batches SET status = ?, roast_id = COALESCE(?, roast_id) WHERE id = ?")
+        .bind(status, safeRoastId, id),
+    ]);
+  } else {
     await db
-      .prepare("UPDATE roast_batches SET status = 'pending' WHERE status = 'active' AND id != ?")
-      .bind(id)
+      .prepare(
+        "UPDATE roast_batches SET status = ?, roast_id = COALESCE(?, roast_id) WHERE id = ?"
+      )
+      .bind(status, safeRoastId, id)
       .run();
   }
-  await db
-    .prepare(
-      "UPDATE roast_batches SET status = ?, roast_id = COALESCE(?, roast_id) WHERE id = ?"
-    )
-    .bind(status, roastId ?? null, id)
-    .run();
   return getBatch(db, id);
 }
 
@@ -473,34 +538,29 @@ export async function deleteBatch(db: D1Database, id: number): Promise<boolean> 
 
 export async function clearDoneBatches(db: D1Database): Promise<number> {
   const res = await db.prepare("DELETE FROM roast_batches WHERE status = 'done'").run();
-  return Number(res.meta?.changes || 0);
+  return finiteNum(res.meta?.changes, 0);
 }
 
 // ---- Roasts History ----
-export async function saveRoast(
-  db: D1Database,
-  data: Record<string, any>
-): Promise<{ id: number; created: boolean }> {
+function prepareRoastInsert(db: D1Database, data: Record<string, any>) {
   const clientReqId = data.client_request_id ? String(data.client_request_id).trim() : null;
-  if (clientReqId) {
-    const existing = await db
-      .prepare("SELECT id FROM roasts WHERE client_request_id = ?")
-      .bind(clientReqId)
-      .first<{ id: number }>();
-    if (existing) {
-      return { id: Number(existing.id), created: false };
-    }
-  }
-
   const country = String(data.bean_country || "").trim();
   const process = String(data.bean_process || "").trim();
   const farm = splitFarmTokens(data.bean_farm).join(" ");
   const beanName = composeBeanName(country, process, farm, String(data.bean_name || ""));
   const title = String(data.title || "").trim() || beanName || "未命名烘焙紀錄";
+  const createdAt = finiteNum(data.created_at, Date.now() / 1000);
+  const greenWeightG = Math.max(0, finiteNum(data.green_weight_g, 0));
+  const roastedWeightG = Math.max(0, finiteNum(data.roasted_weight_g, 0));
+  const durationSec = Math.max(0, Math.round(finiteNum(data.duration_sec, 0)));
+  const chargeTemp = finiteNum(data.charge_temp, 0);
+  const dropTemp = finiteNum(data.drop_temp, 0);
+  const dtrPct = finiteNum(data.dtr_pct, 0);
+  const greenBeanId = finiteIntOrNull(data.green_bean_id);
 
-  const res = await db
+  const stmt = db
     .prepare(
-      `INSERT INTO roasts (
+      `INSERT OR IGNORE INTO roasts (
         created_at, title, bean_name, bean_country, bean_process, bean_farm,
         roast_level, mode, profile_id,
         green_weight_g, roasted_weight_g, duration_sec,
@@ -509,7 +569,7 @@ export async function saveRoast(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
-      Number(data.created_at || Date.now() / 1000),
+      createdAt,
       title,
       beanName,
       country,
@@ -518,22 +578,172 @@ export async function saveRoast(
       String(data.roast_level || ""),
       String(data.mode || "hardware"),
       String(data.profile_id || ""),
-      Number(data.green_weight_g || 0),
-      Number(data.roasted_weight_g || 0),
-      Math.round(Number(data.duration_sec || 0)),
-      Number(data.charge_temp || 0),
-      Number(data.drop_temp || 0),
-      Number(data.dtr_pct || 0),
+      greenWeightG,
+      roastedWeightG,
+      durationSec,
+      chargeTemp,
+      dropTemp,
+      dtrPct,
       String(data.notes || ""),
       JSON.stringify(data.events || {}),
       JSON.stringify(data.samples || []),
-      data.green_bean_id ?? null,
+      greenBeanId,
       clientReqId
-    )
-    .run();
+    );
 
+  return { stmt, clientReqId, country, process, farm };
+}
+
+export async function saveRoast(
+  db: D1Database,
+  data: Record<string, any>
+): Promise<{ id: number; created: boolean }> {
+  const { stmt, clientReqId, country, process, farm } = prepareRoastInsert(db, data);
+  const res = await stmt.run();
+  const inserted = (res.meta?.changes || 0) > 0;
+  if (!inserted) {
+    if (clientReqId) {
+      const existing = await db
+        .prepare("SELECT id FROM roasts WHERE client_request_id = ?")
+        .bind(clientReqId)
+        .first<{ id: number }>();
+      if (existing) {
+        return { id: Number(existing.id), created: false };
+      }
+    }
+    throw new Error("Failed to insert roast record");
+  }
   await addBeanTags(db, country, process, farm);
   return { id: Number(res.meta?.last_row_id), created: true };
+}
+
+export interface CompleteRoastResult {
+  id: number;
+  created: boolean;
+  updatedBean: GreenBeanRow | null;
+}
+
+export async function completeRoastAtomic(
+  db: D1Database,
+  data: Record<string, any>,
+  opts: {
+    deductBeanId: number | null;
+    deductWeightG: number;
+    activeBatchId: number | null;
+  }
+): Promise<CompleteRoastResult> {
+  const now = Date.now() / 1000;
+  const { stmt: insertStmt, clientReqId, country, process, farm } = prepareRoastInsert(db, data);
+  const mode = String(data.mode || "hardware");
+  const deductBeanId = finiteIntOrNull(opts.deductBeanId);
+  const activeBatchId = finiteIntOrNull(opts.activeBatchId);
+  const deductG =
+    deductBeanId &&
+    deductBeanId > 0 &&
+    Number.isFinite(opts.deductWeightG) &&
+    opts.deductWeightG > 0 &&
+    mode !== "simulator"
+      ? Math.abs(opts.deductWeightG)
+      : 0;
+
+  const stmts: D1PreparedStatement[] = [];
+
+  // 1. Conditional atomic green bean deduction BEFORE INSERT OR IGNORE so NOT EXISTS is evaluated in the same D1 transaction
+  if (deductBeanId && deductG > 0) {
+    if (clientReqId) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE green_beans
+             SET updated_at = ?,
+                 remaining_weight_g = MAX(0, ROUND(remaining_weight_g - ?, 1))
+             WHERE id = ?
+               AND NOT EXISTS (SELECT 1 FROM roasts WHERE client_request_id = ?)`
+          )
+          .bind(now, deductG, deductBeanId, clientReqId)
+      );
+    } else {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE green_beans
+             SET updated_at = ?,
+                 remaining_weight_g = MAX(0, ROUND(remaining_weight_g - ?, 1))
+             WHERE id = ?`
+          )
+          .bind(now, deductG, deductBeanId)
+      );
+    }
+  }
+
+  // 2. Idempotent INSERT OR IGNORE into roasts
+  const insertIdx = stmts.length;
+  stmts.push(insertStmt);
+
+  // 3. Mark active batch as done (atomically bound to the saved roast_id)
+  if (activeBatchId && activeBatchId > 0) {
+    if (clientReqId) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE roast_batches
+             SET status = 'done',
+                 roast_id = COALESCE((SELECT id FROM roasts WHERE client_request_id = ?), roast_id)
+             WHERE id = ? AND (status != 'done' OR roast_id IS NULL)`
+          )
+          .bind(clientReqId, activeBatchId)
+      );
+    } else {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE roast_batches
+             SET status = 'done',
+                 roast_id = COALESCE(last_insert_rowid(), roast_id)
+             WHERE id = ?`
+          )
+          .bind(activeBatchId)
+      );
+    }
+  }
+
+  // 4. Bean suggestion tags upsert
+  stmts.push(...buildBeanTagStmts(db, country, process, farm));
+
+  // 5. Read back updated green bean (if deducted)
+  let beanSelectIdx = -1;
+  if (deductBeanId && deductG > 0) {
+    beanSelectIdx = stmts.length;
+    stmts.push(db.prepare("SELECT * FROM green_beans WHERE id = ?").bind(deductBeanId));
+  }
+
+  // 6. Read back roast id when client_request_id is present (handles idempotent retries)
+  let roastSelectIdx = -1;
+  if (clientReqId) {
+    roastSelectIdx = stmts.length;
+    stmts.push(db.prepare("SELECT id FROM roasts WHERE client_request_id = ?").bind(clientReqId));
+  }
+
+  const results = await db.batch(stmts);
+  const insertRes = results[insertIdx];
+  const created = (insertRes.meta?.changes || 0) > 0;
+
+  let roastId = 0;
+  if (created && insertRes.meta?.last_row_id) {
+    roastId = Number(insertRes.meta.last_row_id);
+  } else if (roastSelectIdx >= 0 && results[roastSelectIdx]?.results?.[0]) {
+    roastId = Number((results[roastSelectIdx].results[0] as any).id);
+  }
+  if (!roastId) {
+    throw new Error("Failed to resolve saved roast id");
+  }
+
+  const updatedBean =
+    created && beanSelectIdx >= 0 && results[beanSelectIdx]?.results?.[0]
+      ? enrichGreenBean(results[beanSelectIdx].results[0])
+      : null;
+
+  return { id: roastId, created, updatedBean };
 }
 
 export async function listRoasts(db: D1Database, limit = 120): Promise<any[]> {
@@ -598,6 +808,14 @@ export async function updateRoastMeta(
     : meta.bean_name !== undefined
       ? String(meta.bean_name)
       : existing.bean_name || "";
+  const greenWeightG =
+    meta.green_weight_g !== undefined
+      ? Math.max(0, finiteNum(meta.green_weight_g, existing.green_weight_g))
+      : existing.green_weight_g;
+  const roastedWeightG =
+    meta.roasted_weight_g !== undefined
+      ? Math.max(0, finiteNum(meta.roasted_weight_g, existing.roasted_weight_g))
+      : existing.roasted_weight_g;
 
   const res = await db
     .prepare(
@@ -613,8 +831,8 @@ export async function updateRoastMeta(
       process,
       farm,
       meta.roast_level !== undefined ? String(meta.roast_level) : existing.roast_level,
-      meta.green_weight_g !== undefined ? Number(meta.green_weight_g) : existing.green_weight_g,
-      meta.roasted_weight_g !== undefined ? Number(meta.roasted_weight_g) : existing.roasted_weight_g,
+      greenWeightG,
+      roastedWeightG,
       meta.notes !== undefined ? String(meta.notes) : existing.notes,
       id
     )
@@ -634,9 +852,9 @@ export async function exportArtisanAlog(db: D1Database, id: number): Promise<str
   if (!roast) return null;
   const samples: RoastSample[] = roast.samples || [];
   const events: Record<string, RoastEvent> = roast.events || {};
-  const timex = samples.map((s) => Number(s.t));
-  const temp1 = samples.map((s) => Number(s.et ?? s.bt));
-  const temp2 = samples.map((s) => Number(s.bt));
+  const timex = samples.map((s) => finiteNum(s.t, 0));
+  const temp1 = samples.map((s) => finiteNum(s.et ?? s.bt, 0));
+  const temp2 = samples.map((s) => finiteNum(s.bt, 0));
 
   const findIdx = (key: string): number => {
     const ev = events[key];

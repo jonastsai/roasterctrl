@@ -8,14 +8,7 @@ export async function timingSafeEqualStr(a: string, b: string): Promise<boolean>
     crypto.subtle.digest("SHA-256", enc.encode(a)),
     crypto.subtle.digest("SHA-256", enc.encode(b)),
   ]);
-  const ba = new Uint8Array(ha);
-  const bb = new Uint8Array(hb);
-  if (ba.byteLength !== bb.byteLength) return false;
-  let diff = 0;
-  for (let i = 0; i < ba.byteLength; i++) {
-    diff |= ba[i] ^ bb[i];
-  }
-  return diff === 0;
+  return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
 export interface EdgeUser {
@@ -35,7 +28,8 @@ export async function authenticateBrowserUser(request: Request, env: Env): Promi
   if (!(await verifyEdgeGate(request, env))) return null;
   const email = (request.headers.get("X-Meetate-User-Email") || "").trim().toLowerCase();
   if (!email) return null;
-  const role = (request.headers.get("X-Meetate-User-Role") || "member").trim();
+  const role = (request.headers.get("X-Meetate-User-Role") || "").trim().toLowerCase();
+  if (role !== "admin") return null;
   let name = "";
   try {
     name = decodeURIComponent(request.headers.get("X-Meetate-User-Name") || "");

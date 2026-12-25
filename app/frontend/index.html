@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225e" />
 </head>
 <body>
   <div id="app" class="app-shell" data-active-view="console">
@@ -61,7 +61,7 @@
       <div id="status-banner" class="status-banner hidden"></div>
 
       <!-- Simulator Helper Bar (visible only in Simulator mode on Console page) -->
-      <section id="sim-bar" class="sim-bar">
+      <section id="sim-bar" class="sim-bar hidden">
         <div class="sim-bar-left">
           <span class="badge badge-sim">🧪 模擬模式</span>
           <span class="sim-desc">安全離線熱力模擬（不會對實體烘豆機送電）</span>
@@ -136,12 +136,12 @@
         <div class="ghost-controls-inline">
           <label class="inline-num" title="生豆重量會影響熱容量與升溫曲線，建議固定豆量並記錄">
             <span>生豆重</span>
-            <input type="number" id="inp-green-weight" min="50" max="800" step="10" value="350" />
+            <input type="number" id="inp-green-weight" min="50" max="800" step="10" value="320" />
             <span>g</span>
           </label>
           <label class="inline-num" title="預熱到達此溫度後將自動停止升溫並恆溫保持">
             <span>預熱目標</span>
-            <input type="number" id="inp-preheat-target" min="60" max="230" step="1" value="200" />
+            <input type="number" id="inp-preheat-target" min="60" max="230" step="1" value="188" />
             <span>°C</span>
           </label>
           <button class="auto-pill on" id="btn-auto-schedule" data-on="true" title="開啟後烘焙過程將自動依曲線階段切換火力與排風；手動拉動滑桿時會自動暫停">
@@ -299,7 +299,7 @@
               <button class="toggle-btn" id="btn-drum" data-on="false">OFF</button>
             </div>
 
-            <!-- Filter Fan (Binary FILTER;1 / FILTER;0 per official Module B spec) -->
+            <!-- Filter Fan (Binary FILTER;1 / FILTER;0 per official TC4 控制器 spec) -->
             <div class="aux-row">
               <div class="aux-info">
                 <div class="aux-name">🌫️ 過濾排煙扇 <span class="cmd-tag">FILTER</span></div>
@@ -308,7 +308,7 @@
               <button class="toggle-btn" id="btn-filter-toggle" data-on="false">OFF</button>
             </div>
 
-            <!-- Cooling Fan (Binary COOL;100 / COOL;0 per official Module B spec) -->
+            <!-- Cooling Fan (Binary COOL;100 / COOL;0 per official TC4 控制器 spec) -->
             <div class="aux-row">
               <div class="aux-info">
                 <div class="aux-name">❄️ 豆盤冷卻風扇 <span class="cmd-tag">COOL</span></div>
@@ -474,11 +474,12 @@
             <div class="tp-chips" id="batch-weight-chips">
               <button type="button" class="bean-tag-btn weight-preset" data-w="250">250g</button>
               <button type="button" class="bean-tag-btn weight-preset" data-w="300">300g</button>
-              <button type="button" class="bean-tag-btn weight-preset active" data-w="350">350g</button>
+              <button type="button" class="bean-tag-btn weight-preset active" data-w="320">320g</button>
+              <button type="button" class="bean-tag-btn weight-preset" data-w="350">350g</button>
               <button type="button" class="bean-tag-btn weight-preset" data-w="400">400g</button>
               <button type="button" class="bean-tag-btn weight-preset" data-w="500">500g</button>
             </div>
-            <input type="number" class="tp-input-full" id="batch-weight-input" min="50" max="1000" step="10" value="350" />
+            <input type="number" class="tp-input-full" id="batch-weight-input" min="50" max="1000" step="10" value="320" />
           </div>
         </div>
 
@@ -489,7 +490,7 @@
           </label>
           <label>
             <span>🔥 入豆預熱目標溫 (°C)</span>
-            <input type="number" id="batch-preheat-input" min="60" max="230" step="1" value="200" />
+            <input type="number" id="batch-preheat-input" min="60" max="230" step="1" value="188" />
           </label>
         </div>
 
@@ -607,7 +608,7 @@
         <div class="form-row-2">
           <label>
             <span>生豆重量 (g)</span>
-            <input type="number" id="save-green-g" value="350" step="1" />
+            <input type="number" id="save-green-g" value="320" step="1" />
           </label>
           <label>
             <span>熟豆重量 (g，可計算失重率)</span>
@@ -635,25 +636,6 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" id="btn-manual-cancel">取消（維持自動排程）</button>
         <button type="button" class="btn btn-amber" id="btn-manual-apply">✓ 改為手動並套用</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Switch Mode Confirmation Modal -->
-  <div id="modal-mode" class="modal hidden">
-    <div class="modal-backdrop" data-close="modal-mode"></div>
-    <div class="modal-box card">
-      <h3 id="modal-mode-title">切換控制模式</h3>
-      <p id="modal-mode-desc" class="muted" style="line-height:1.6;"></p>
-      <div id="modal-port-wrap" class="form-grid" style="margin-top:12px;">
-        <label>
-          <span>RPI 序列埠路徑</span>
-          <input type="text" id="input-serial-port" value="/dev/ttyUSB0" />
-        </label>
-      </div>
-      <div class="modal-actions">
-        <button type="button" class="btn btn-outline" data-close="modal-mode">取消</button>
-        <button type="button" class="btn btn-primary" id="btn-confirm-mode">確認切換</button>
       </div>
     </div>
   </div>
@@ -757,10 +739,10 @@
         <div style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
           <label>
             <span>📲 手機鎖屏推播（選用免費 ntfy App，鎖屏／背景也能收到通知）</span>
-            <input type="text" id="inp-ntfy-topic" placeholder="自訂專屬頻道名，例如：jonas-roaster-8899" />
+            <input type="text" id="inp-ntfy-topic" placeholder="自訂專屬頻道名，例如：my-roaster-alert-8899" />
           </label>
           <div class="muted" style="font-size:11px; margin-top:5px; line-height:1.5;">
-            在 iPhone / Android 安裝免費 <b>ntfy</b> App 並訂閱上方同一頻道名，RPI 會在預熱完成與準備下豆時直接推播到手機鎖屏。
+            在 iPhone / Android 安裝免費 <b>ntfy</b> App 並訂閱上方同一頻道名，Cloudflare 雲端會在預熱完成、接近一爆／下豆或觸發安全警報時即時推播到手機鎖屏。
           </div>
           <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-save-ntfy">儲存頻道</button>
@@ -770,7 +752,7 @@
         </div>
 
         <div style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
-          <div style="font-weight:700; font-size:13px; margin-bottom:4px;">🌐 固定區網網址與連線裝置資訊</div>
+          <div style="font-weight:700; font-size:13px; margin-bottom:4px;">☁️ 雲端網址與樹莓派 Bridge 連線狀態</div>
           <div class="comm-log" id="device-net-info" style="max-height:110px; white-space:pre-line;">讀取中...</div>
         </div>
 
@@ -790,7 +772,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/simulator.js?v=20261225d"></script>
-  <script src="/static/app.js?v=20261225d"></script>
+  <script src="/static/simulator.js?v=20261225e"></script>
+  <script src="/static/app.js?v=20261225e"></script>
 </body>
 </html>

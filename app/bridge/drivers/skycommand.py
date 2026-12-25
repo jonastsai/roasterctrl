@@ -12,15 +12,15 @@ from .base import BaseRoasterDriver, RoasterTelemetry
 
 class SkyCommandHardwareDriver(BaseRoasterDriver):
     """
-    Production hardware driver for Skywalker Roaster Module B (主啟科技控制器 / SkyCommand TC4 protocol).
+    Production hardware driver for Skywalker Roaster TC4 控制器 (主啟科技控制器 / SkyCommand TC4 protocol).
     Communicates over USB serial (/dev/ttyUSB0, 115200 8N1).
 
-    Key hardware findings verified directly against Module B:
-    - Module B's Arduino main loop takes ~300-400ms (pulseIn RX + bit-banged TX), so commands sent
+    Key hardware findings verified directly against TC4 控制器:
+    - TC4 控制器's Arduino main loop takes ~300-400ms (pulseIn RX + bit-banged TX), so commands sent
       closer than ~450ms can concatenate in UART RX buffer and get dropped by Serial.readString().
-    - Module B supports: READ, UNITS;C, CHAN;1200, OT1;<0-100>, OT2;<0-100>, DRUM;<0|100>,
+    - TC4 控制器 supports: READ, UNITS;C, CHAN;1200, OT1;<0-100>, OT2;<0-100>, DRUM;<0|100>,
       FILTER;<0-100>, COOL;<0-100>, OFF (no semicolon).
-    - Module B does NOT act on the literal 'ESTOP' command, so estop() explicitly executes
+    - TC4 控制器 does NOT act on the literal 'ESTOP' command, so estop() explicitly executes
       verified OT1;0 + OT2;100 (+ COOL;100) with READ-back confirmation retries!
     """
 
@@ -28,6 +28,7 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
     SOFTWARE_MAX_TEMP_C = 255.0
     CMD_PACING_SEC = 0.48
     MAX_RETRIES = 3
+    MAX_CONSECUTIVE_READ_FAILURES = 3
 
     def __init__(self, port: str = "/dev/ttyUSB0", baudrate: int = 115200) -> None:
         self._port = port
@@ -36,6 +37,9 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
         self._ser: Optional[serial.Serial] = None
         self._last_cmd_wall = 0.0
         self._txrx_log: Deque[Dict[str, str]] = deque(maxlen=50)
+        self._consecutive_read_failures: int = 0
+        self.overtemp_tripped: bool = False
+        self.overtemp_bt: float = 0.0
         self._state = RoasterTelemetry(
             connected=False,
             mode=self.mode,
@@ -43,6 +47,15 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
             bt=0.0,
             et=0.0,
         )
+
+    def consume_overtemp_trip(self) -> Optional[float]:
+        with self._lock:
+            if not self.overtemp_tripped:
+                return None
+            bt = self.overtemp_bt
+            self.overtemp_tripped = False
+            self.overtemp_bt = 0.0
+            return bt
 
     def _log(self, direction: str, text: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -85,6 +98,9 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
                 self._state.cool = 0
                 self._state.connected = True
                 self._state.last_error = ""
+                self._consecutive_read_failures = 0
+                self.overtemp_tripped = False
+                self.overtemp_bt = 0.0
             except Exception as exc:
                 self._ser = None
                 self._state.connected = False
@@ -120,7 +136,7 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
         if record:
             self._log("TX", payload)
 
-    def _read_locked(self, log_rx: bool = False) -> bool:
+    def _read_locked(self, log_rx: bool = False, check_overtemp: bool = True) -> bool:
         if not self._ser or not self._ser.is_open:
             self._state.connected = False
             return False
@@ -135,6 +151,7 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
                     bt = float(parts[2])
                     heat = int(float(parts[3]))
                     vent = int(float(parts[4]))
+                    self._consecutive_read_failures = 0
                     self._state.et = round(et, 2)
                     self._state.bt = round(bt, 2)
                     self._state.heat = heat
@@ -145,16 +162,26 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
                         self._log("RX", f"BT={bt:.1f}°C H={heat}% V={vent}%")
 
                     # Software over-temperature safety guard
-                    if bt >= self.SOFTWARE_MAX_TEMP_C and heat > 0:
+                    if check_overtemp and bt >= self.SOFTWARE_MAX_TEMP_C and heat > 0:
+                        self.overtemp_tripped = True
+                        self.overtemp_bt = round(bt, 2)
                         self._log("ERR", f"安全保護觸發：豆溫達 {bt:.1f}°C，自動執行急停！")
                         self._estop_locked()
                         self._state.last_error = (
                             f"安全保護觸發：豆溫達 {bt:.1f}°C，已自動急停！"
                         )
                     return True
+            self._consecutive_read_failures += 1
             self._state.last_error = f"TC4 控制器未回傳有效數據 ({line!r})"
+            if self._consecutive_read_failures >= self.MAX_CONSECUTIVE_READ_FAILURES:
+                self._state.connected = False
+                self._log(
+                    "ERR",
+                    f"連續 {self._consecutive_read_failures} 次讀取無效，判定 TC4 控制器離線",
+                )
             return False
         except Exception as exc:
+            self._consecutive_read_failures += 1
             self._state.last_error = f"讀取錯誤: {exc}"
             self._state.connected = False
             self._log("ERR", self._state.last_error)
@@ -194,25 +221,25 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
             self._state.drum = val
 
     def set_filter(self, value: int) -> None:
-        # Official Module B (.aset) spec uses binary FILTER;1 (ON) / FILTER;0 (OFF), never 100!
+        # Official TC4 控制器 (.aset) spec uses binary FILTER;1 (ON) / FILTER;0 (OFF), never 100!
         cmd_val = 1 if int(value) > 0 else 0
         with self._lock:
             self._send_raw_locked(f"FILTER;{cmd_val}")
             self._state.filter_fan = 100 if cmd_val else 0
 
     def set_cool(self, value: int) -> None:
-        # Official Module B (.aset) spec uses binary COOL;100 (ON) / COOL;0 (OFF)
+        # Official TC4 控制器 (.aset) spec uses binary COOL;100 (ON) / COOL;0 (OFF)
         cmd_val = 100 if int(value) > 0 else 0
         with self._lock:
             self._send_raw_locked(f"COOL;{cmd_val}")
             self._state.cool = cmd_val
 
     def _estop_locked(self) -> None:
-        """Module B ignores literal ESTOP, so enforce verified OT1;0 + OT2;100 + COOL;100."""
+        """TC4 控制器 ignores literal ESTOP, so enforce verified OT1;0 + OT2;100 + COOL;100."""
         for attempt in range(self.MAX_RETRIES):
             self._send_raw_locked("OT1;0")
             self._send_raw_locked("OT2;100")
-            if self._read_locked(log_rx=True):
+            if self._read_locked(log_rx=True, check_overtemp=False):
                 if self._state.heat == 0 and self._state.vent == 100:
                     break
             self._log("ERR", f"ESTOP 確認重試 ({attempt + 1}/{self.MAX_RETRIES})")

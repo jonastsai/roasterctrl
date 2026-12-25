@@ -1,7 +1,5 @@
-// Lightweight Service Worker for PWA standalone installability
-const CACHE_NAME = "skywalker-roaster-v2";
-
-self.addEventListener("install", (event) => {
+// Lightweight Service Worker for PWA standalone installability (never intercepts /api/ or /ws)
+self.addEventListener("install", () => {
   self.skipWaiting();
 });
 
@@ -10,9 +8,13 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  // Always prefer network so live roaster telemetry & updates are never stale
-  if (event.request.method !== "GET") return;
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
+  const url = new URL(event.request.url);
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/ws")
+  ) {
+    return;
+  }
 });
