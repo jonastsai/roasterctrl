@@ -12,10 +12,10 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225b" />
 </head>
 <body>
-  <div id="app" class="app-shell">
+  <div id="app" class="app-shell" data-active-view="console">
     <!-- Top Header & Navigation -->
     <header class="topbar">
       <div class="brand">
@@ -40,27 +40,27 @@
           <span class="mini-sep">|</span>
           <span class="mini-time" id="mini-time">00:00</span>
         </div>
-        <div class="hw-badge" id="hw-status-badge">🔥 實機控制</div>
-        <button class="btn btn-outline btn-xs" id="btn-open-notify" title="下豆提醒音效 / 手機鎖屏推播 / 加入主畫面 App">🔔 提醒</button>
-        <button class="sim-switch-btn" id="btn-sim-toggle" data-sim="false" title="預設關閉（實機模式）；開啟可進入離線模擬">
+        <div class="hw-badge console-only" id="hw-status-badge">🔥 實機控制</div>
+        <button class="btn btn-outline btn-xs console-only" id="btn-open-notify" title="下豆提醒音效 / 手機鎖屏推播 / 加入主畫面 App">🔔 提醒</button>
+        <button class="sim-switch-btn console-only" id="btn-sim-toggle" data-sim="false" title="預設關閉（實機模式）；開啟可進入離線模擬">
           <span class="sim-switch-dot"></span>
           <span id="sim-toggle-label">模擬模式：關</span>
         </button>
       </div>
     </header>
 
-    <!-- Error / Safety Alert Banner -->
-    <div id="alert-banner" class="alert-banner hidden">
-      <span id="alert-text"></span>
-      <button class="btn btn-outline btn-xs" id="btn-reconnect-hw">↻ 重新連線模組 B</button>
-    </div>
-
-    <!-- Preheat Ready / Near Drop Status Banner -->
-    <div id="status-banner" class="status-banner hidden"></div>
-
     <!-- ==================== VIEW 1: LIVE CONSOLE ==================== -->
     <main id="view-console" class="view active">
-      <!-- Simulator Helper Bar (visible only in Simulator mode) -->
+      <!-- Error / Safety Alert Banner (Console page only) -->
+      <div id="alert-banner" class="alert-banner hidden">
+        <span id="alert-text"></span>
+        <button class="btn btn-outline btn-xs" id="btn-reconnect-hw">↻ 重新連線模組 B</button>
+      </div>
+
+      <!-- Preheat Ready / Near Drop / Offline Status Banner (Console page only) -->
+      <div id="status-banner" class="status-banner hidden"></div>
+
+      <!-- Simulator Helper Bar (visible only in Simulator mode on Console page) -->
       <section id="sim-bar" class="sim-bar">
         <div class="sim-bar-left">
           <span class="badge badge-sim">🧪 模擬模式</span>
@@ -339,32 +339,20 @@
 
     <!-- ==================== VIEW 2: ROAST BATCH QUEUE ==================== -->
     <main id="view-batches" class="view">
-      <section class="card batches-header">
-        <div class="card-header" style="margin-bottom:0;">
-          <div>
-            <h2>📋 今日烘豆批次排程</h2>
-            <p class="muted" style="margin:4px 0 0;">預先排好今天要烘的每一鍋豆種、重量與曲線；烘完一鍋後一鍵載入下一鍋並自動預熱，不再手忙腳亂。</p>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-amber" id="btn-new-batch">＋ 新增待烘批次</button>
-            <button class="btn btn-outline btn-sm" id="btn-clear-done-batches">🧹 清除已完成</button>
-          </div>
+      <div class="compact-toolbar">
+        <span class="muted" style="font-size:12px;">烘完一鍋即可一鍵載入下一鍋並預熱</span>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-amber btn-sm" id="btn-new-batch">＋ 新增待烘批次</button>
+          <button class="btn btn-outline btn-sm" id="btn-clear-done-batches">🧹 清除已完成</button>
         </div>
-      </section>
+      </div>
 
       <section id="batch-list" class="batch-list"></section>
     </main>
 
     <!-- ==================== VIEW 3: PRESET PROFILES LIBRARY ==================== -->
     <main id="view-profiles" class="view">
-      <section class="profiles-header card">
-        <div class="profiles-title-row">
-          <div>
-            <h2>📚 建議烘豆曲線庫</h2>
-            <p class="muted">針對黑武士（Skywalker V1）整理各經典產區與烘焙度曲線，點選即可檢視完整烘豆邏輯並套用為即時參考曲線。</p>
-          </div>
-        </div>
-
+      <section class="profiles-header card compact-filter-card">
         <!-- Roast Level Tabs -->
         <div class="filter-tabs" id="roast-level-tabs">
           <button class="filter-tab active" data-level="all">全部焙度</button>
@@ -402,45 +390,34 @@
       </section>
     </main>
 
-    <!-- ==================== VIEW 3: ROAST HISTORY ==================== -->
+    <!-- ==================== VIEW 4: ROAST HISTORY ==================== -->
     <main id="view-history" class="view">
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2>🗂️ 烘焙紀錄與曲線存檔</h2>
-            <p class="muted">所有儲存的烘焙紀錄皆保留在 RPI 資料庫中，可隨時回放、匯出 Artisan `.alog` 檔，或載入為背景參考曲線。</p>
+      <div class="history-layout history-layout-full">
+        <div class="history-sidebar">
+          <div class="history-side-bar">
+            <span class="muted" style="font-size:12px;">依日期與順序排序</span>
+            <button class="btn btn-outline btn-xs" id="btn-refresh-history">↻ 重新整理</button>
           </div>
-          <button class="btn btn-outline btn-sm" id="btn-refresh-history">↻ 重新整理</button>
-        </div>
-        <div class="history-layout">
           <div id="history-list" class="history-list"></div>
-          <div id="history-detail" class="history-detail">
-            <div class="empty-state">點選左側任一筆烘焙紀錄以檢視曲線與筆記</div>
-          </div>
         </div>
-      </section>
+        <div id="history-detail" class="history-detail">
+          <div class="empty-state">點選左側任一筆烘焙紀錄以檢視曲線與筆記</div>
+        </div>
+      </div>
     </main>
 
-    <!-- ==================== VIEW 4: GREEN BEAN INVENTORY ==================== -->
+    <!-- ==================== VIEW 5: GREEN BEAN INVENTORY ==================== -->
     <main id="view-beans" class="view">
-      <section class="card batches-header">
-        <div class="card-header" style="margin-bottom:10px;">
-          <div>
-            <h2>🌱 生豆庫存管理</h2>
-            <p class="muted" style="margin:4px 0 0;">管理手邊所有生豆重量與建議曲線；烘豆選取後於「下豆 Drop」自動扣庫存，用完（0g）即自動從可選豆種移出。</p>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-amber" id="btn-new-green-bean">＋ 新增生豆</button>
-          </div>
-        </div>
-        <div class="beans-toolbar">
-          <div class="beans-stats" id="beans-summary-stats"></div>
+      <div class="compact-toolbar">
+        <div class="beans-stats" id="beans-summary-stats"></div>
+        <div class="compact-toolbar-right">
           <div class="filter-tabs" id="beans-filter-tabs" style="margin-top:0; padding-bottom:0; border:none;">
             <button class="filter-tab active" data-filter="in_stock">📦 庫存中</button>
-            <button class="filter-tab" data-filter="all">📋 全部（含已用完）</button>
+            <button class="filter-tab" data-filter="all">📋 全部</button>
           </div>
+          <button class="btn btn-amber btn-sm" id="btn-new-green-bean">＋ 新增生豆</button>
         </div>
-      </section>
+      </div>
 
       <section id="green-bean-list" class="green-bean-grid"></section>
     </main>
@@ -813,7 +790,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/simulator.js?v=20261225a"></script>
-  <script src="/static/app.js?v=20261225a"></script>
+  <script src="/static/simulator.js?v=20261225b"></script>
+  <script src="/static/app.js?v=20261225b"></script>
 </body>
 </html>

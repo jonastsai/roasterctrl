@@ -1347,6 +1347,54 @@ html, body {
   border: 1px solid var(--border);
 }
 
+.app-shell:not([data-active-view="console"]) .console-only {
+  display: none !important;
+}
+
+.compact-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.compact-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.compact-filter-card {
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+.compact-filter-card .filter-tabs {
+  margin-top: 0;
+  padding-bottom: 7px;
+}
+.compact-filter-card .filter-chips {
+  margin-top: 7px;
+}
+.history-layout-full {
+  margin-top: 0;
+}
+.history-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.history-side-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+}
+
 .empty-state {
   padding: 36px 16px;
   text-align: center;
@@ -1629,6 +1677,9 @@ html, body {
     justify-content: space-between;
     gap: 6px;
     flex-wrap: nowrap;
+  }
+  .app-shell:not([data-active-view="console"]) .topbar-right {
+    display: none !important;
   }
   .mini-live, #btn-open-notify { display: none; }
   .hw-badge { font-size: 11px; padding: 5px 9px; white-space: nowrap; }

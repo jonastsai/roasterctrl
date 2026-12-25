@@ -5,6 +5,7 @@ const state = {
   bridge_online: false,
   bridge_device_id: "",
   localSimActive: false,
+  activeView: "console",
   phase: "IDLE",
   preheat_target: 200,
   preheat_ready: false,
@@ -462,7 +463,12 @@ function renderLiveUI() {
   $("guard-heat")?.classList.toggle("hidden", !isGuarded);
   $("guard-vent")?.classList.toggle("hidden", !isGuarded);
 
-  // Mini live readout
+  // Mini live readout: on non-console tabs, only show when actively heating/roasting/cooling
+  const miniEl = $("mini-live");
+  if (miniEl) {
+    const showMini = state.activeView === "console" || isSim || state.phase !== "IDLE";
+    miniEl.classList.toggle("hidden", !showMini);
+  }
   $("mini-bt").textContent = `${t.bt.toFixed(1)}°C`;
   $("mini-time").textContent = fmtTime(m.elapsed_sec);
 
@@ -1934,12 +1940,16 @@ async function selectHistoryItem(id) {
 
 // ---- Navigation & Event Bindings ----
 function switchView(viewName) {
+  state.activeView = viewName;
+  const appEl = $("app");
+  if (appEl) appEl.dataset.activeView = viewName;
   document.querySelectorAll(".nav-tab, .mb-tab[data-view]").forEach((t) => {
     t.classList.toggle("active", t.dataset.view === viewName);
   });
   document.querySelectorAll(".view").forEach((v) => {
     v.classList.toggle("active", v.id === `view-${viewName}`);
   });
+  renderLiveUI();
   if (viewName === "console") {
     requestAnimationFrame(() =>
       drawRoastChart($("roast-canvas"), {
