@@ -3,6 +3,11 @@ rpi.conf
 .env
 .env.*
 app/deploy_rpi.py
+app/bridge/deploy_bridge.py
+app/bridge/pending_roasts.json
+cf_worker/node_modules/
+cf_worker/.wrangler/
+tmp/
 
 # Hardware photos (excluded by user preference)
 pics/

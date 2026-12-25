@@ -1,6 +1,10 @@
 /* 黑武士烘豆控制台 Frontend App (Zero-dependency Artisan Canvas + WebSocket) */
 
 const state = {
+  cloud_mode: true,
+  bridge_online: false,
+  bridge_device_id: "",
+  localSimActive: false,
   phase: "IDLE",
   preheat_target: 200,
   preheat_ready: false,
@@ -67,6 +71,9 @@ const state = {
 };
 
 let ws = null;
+let wsPingTimer = null;
+let browserSim = null;
+let lastCloudSnap = null;
 let draggingSlider = null;
 let lastNotifiedPreheat = false;
 let lastNotifiedNearDrop = false;
@@ -173,6 +180,59 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
+let _pinModalOpen = false;
+function showPinUnlockModal(errorMsg = "") {
+  let modal = document.getElementById("roaster-pin-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "roaster-pin-modal";
+    modal.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:rgba(10,14,22,0.88);display:flex;align-items:center;justify-content:center;padding:20px;";
+    modal.innerHTML = `
+      <div style="width:100%;max-width:340px;background:#182132;border:1px solid #334155;border-radius:16px;padding:22px;color:#f1f5f9;font-family:system-ui,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,0.5)">
+        <h3 style="margin:0 0 8px;font-size:18px">🔒 黑武士烘豆機解鎖</h3>
+        <p style="margin:0 0 14px;font-size:13px;color:#94a3b8;line-height:1.5">請輸入本機啟動時顯示的 6 碼 PIN（儲存在 <code>~/.config/meetate/roaster_pin</code>）。解鎖後本裝置 30 天內可一鍵控制與緊急停止。</p>
+        <form id="roaster-pin-form" style="display:flex;flex-direction:column;gap:10px">
+          <input id="roaster-pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="輸入 6 碼 PIN" required style="padding:11px 12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff;font-size:16px;letter-spacing:4px;text-align:center" />
+          <div id="roaster-pin-err" style="font-size:12px;color:#fca5a5;min-height:16px"></div>
+          <button type="submit" style="padding:11px;border-radius:10px;border:0;background:#3b82f6;color:#fff;font-weight:700;font-size:14px;cursor:pointer">解鎖控制台</button>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    const form = modal.querySelector("#roaster-pin-form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = modal.querySelector("#roaster-pin-input");
+      const errEl = modal.querySelector("#roaster-pin-err");
+      errEl.textContent = "";
+      try {
+        const resp = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: input.value.trim() }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          errEl.textContent = data.detail || "PIN 碼錯誤";
+          input.select();
+          return;
+        }
+        modal.remove();
+        _pinModalOpen = false;
+        location.reload();
+      } catch (err) {
+        errEl.textContent = err.message || "網路錯誤";
+      }
+    });
+  }
+  const errEl = modal.querySelector("#roaster-pin-err");
+  if (errEl && errorMsg) errEl.textContent = errorMsg;
+  _pinModalOpen = true;
+  const input = modal.querySelector("#roaster-pin-input");
+  if (input) setTimeout(() => input.focus(), 50);
+}
+
 async function api(url, method = "GET", body = null) {
   const opts = { method, headers: {} };
   if (body !== null) {
@@ -181,6 +241,10 @@ async function api(url, method = "GET", body = null) {
   }
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    showPinUnlockModal(data.detail || "請輸入 PIN 碼解鎖");
+    throw new Error(data.detail || "需要 PIN 碼解鎖");
+  }
   if (!res.ok) {
     throw new Error(data.detail || `請求失敗 (${res.status})`);
   }
@@ -193,23 +257,72 @@ function connectWS() {
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
     $("conn-dot").classList.add("online");
+    clearInterval(wsPingTimer);
+    wsPingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try { ws.send('{"type":"ping"}'); } catch (_) {}
+      }
+    }, 25000);
   };
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
+      if (msg.type === "pong") return;
+      if (msg.type === "roast_saved") {
+        const ded = msg.inventory_deducted;
+        if (ded) {
+          const remTxt = ded.depleted
+            ? "已用完（0g，已自動移出可選豆種）"
+            : `剩餘 ${Math.round(ded.remaining_g)}g`;
+          showToast(`❄️ 已下豆存檔 #${msg.roast_id}！自動扣庫存 ${Math.round(ded.deducted_g)}g（${remTxt}）`);
+        } else {
+          showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${msg.roast_id}！`);
+        }
+        loadBeanSuggestions();
+        loadGreenBeans();
+        if (document.getElementById("view-history")?.classList.contains("active")) {
+          loadHistory();
+        }
+        return;
+      }
       applyServerState(msg);
     } catch (e) {
       console.error(e);
     }
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    clearInterval(wsPingTimer);
     $("conn-dot").classList.remove("online");
-    setTimeout(connectWS, 1500);
+    if (ev && ev.code === 4401) {
+      if (!_pinModalOpen) showPinUnlockModal("請輸入 PIN 碼解鎖");
+      return;
+    }
+    setTimeout(connectWS, 2000);
   };
 }
 
-function applyServerState(msg) {
+function applyServerState(msg, fromLocalSim = false) {
   if (!msg) return;
+  if (!fromLocalSim) {
+    lastCloudSnap = msg;
+    if ("cloud_mode" in msg) state.cloud_mode = !!msg.cloud_mode;
+    if ("bridge_online" in msg) state.bridge_online = !!msg.bridge_online;
+    if ("bridge_device_id" in msg) state.bridge_device_id = msg.bridge_device_id || "";
+    if ("pending_batch_count" in msg) state.pending_batch_count = msg.pending_batch_count || 0;
+    if ("next_pending_batch" in msg) state.next_pending_batch = msg.next_pending_batch;
+    if (Array.isArray(msg.in_stock_beans)) state.in_stock_beans = msg.in_stock_beans;
+    if ("in_stock_bean_count" in msg) state.in_stock_bean_count = msg.in_stock_bean_count || 0;
+    if ("ntfy_topic" in msg) state.ntfy_topic = msg.ntfy_topic || "";
+    if ("active_batch_id" in msg) state.active_batch_id = msg.active_batch_id;
+    if ("last_saved_roast_id" in msg) state.last_saved_roast_id = msg.last_saved_roast_id;
+    // If browser offline simulator is running, keep cloud inventory/badges synced but don't overwrite live sim chart
+    if (state.localSimActive) {
+      if (msg.batch_meta && browserSim) browserSim.batchMeta = { ...msg.batch_meta };
+      if ("ghost" in msg && browserSim && browserSim.phase === "IDLE") browserSim.ghost = msg.ghost;
+      renderLiveUI();
+      return;
+    }
+  }
   state.phase = msg.phase ?? state.phase;
   if ("preheat_target" in msg) state.preheat_target = msg.preheat_target;
   if ("preheat_ready" in msg) state.preheat_ready = msg.preheat_ready;
@@ -257,21 +370,26 @@ function renderLiveUI() {
   const m = state.metrics;
 
   // Header indicators & Simulator Toggle (Default OFF = Real Hardware)
-  const isSim = t.mode === "simulator";
+  const isSim = state.localSimActive || t.mode === "simulator";
+  const bridgeOnline = !state.cloud_mode || state.bridge_online;
+  const hwConnected = bridgeOnline && !!t.connected;
   const dot = $("conn-dot");
-  dot.classList.toggle("online", !!t.connected);
-  dot.classList.toggle("hw", !isSim && !!t.connected);
+  dot.classList.toggle("online", isSim || bridgeOnline);
+  dot.classList.toggle("hw", !isSim && hwConnected);
 
   const hwBadge = $("hw-status-badge");
   if (isSim) {
     hwBadge.className = "hw-badge sim";
-    hwBadge.textContent = "🧪 模擬運行中";
+    hwBadge.textContent = "🧪 離線模擬中";
+  } else if (!bridgeOnline) {
+    hwBadge.className = "hw-badge offline";
+    hwBadge.textContent = "🔌 樹莓派離線";
   } else if (t.connected) {
     hwBadge.className = "hw-badge";
     hwBadge.textContent = `🔥 實機已連線 (${t.port})`;
   } else {
     hwBadge.className = "hw-badge offline";
-    hwBadge.textContent = `⚠️ 實機未連線 (${t.port})`;
+    hwBadge.textContent = `⚠️ 模組 B 未連線 (${t.port})`;
   }
 
   const simToggle = $("btn-sim-toggle");
@@ -279,7 +397,7 @@ function renderLiveUI() {
   $("sim-toggle-label").textContent = isSim ? "模擬模式：開" : "模擬模式：關";
 
   $("sim-bar").classList.toggle("hidden", !isSim);
-  $("comm-card").classList.toggle("hidden", isSim);
+  $("comm-card").classList.toggle("hidden", isSim || !bridgeOnline);
   $("comm-port-tag").textContent = t.port || "/dev/ttyUSB0";
 
   // Speed buttons
@@ -289,9 +407,9 @@ function renderLiveUI() {
 
   // Error banner
   const banner = $("alert-banner");
-  if (t.last_error) {
+  if (!isSim && bridgeOnline && t.last_error) {
     $("alert-text").textContent = `⚠️ ${t.last_error}`;
-    $("btn-reconnect-hw").classList.toggle("hidden", isSim);
+    $("btn-reconnect-hw").classList.remove("hidden");
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
@@ -319,7 +437,10 @@ function renderLiveUI() {
   }
   lastPhase = state.phase;
 
-  if (state.phase === "COOLDOWN") {
+  if (!isSim && !bridgeOnline) {
+    stBanner.className = "status-banner cool";
+    stBanner.textContent = "🔌 樹莓派烘豆機目前離線（仍可隨時檢視烘焙紀錄、編輯生豆庫存與待烘批次，或開啟右上角「模擬模式」練習曲線）";
+  } else if (state.phase === "COOLDOWN") {
     stBanner.className = "status-banner cool";
     stBanner.textContent = `❄️ 全機冷卻模式運行中：目前 ${t.bt.toFixed(1)}°C → 降至 ${Math.round(state.cooldown_target)}°C 後將自動關閉所有風扇與馬達`;
   } else if (isPreheatReady) {
@@ -1302,8 +1423,12 @@ async function loadBatches() {
 
 async function launchBatch(batchId, startPreheat) {
   try {
-    await api(`/api/batches/${batchId}/start`, "POST", { start_preheat: startPreheat });
-    showToast(startPreheat ? "🔥 已載入批次並開始自動平滑預熱！" : "📌 已載入批次參數至控制台！");
+    const res = await api(`/api/batches/${batchId}/start`, "POST", { start_preheat: startPreheat });
+    if (res?.warning) {
+      showToast(res.warning);
+    } else {
+      showToast(startPreheat ? "🔥 已載入批次並開始自動預熱！" : "📌 已載入批次參數至控制台！");
+    }
     switchView("console");
   } catch (err) {
     showToast(err.message);
@@ -1837,6 +1962,10 @@ function switchView(viewName) {
 }
 
 async function sendControl(payload) {
+  if (state.localSimActive && browserSim) {
+    browserSim.control(payload);
+    return;
+  }
   try {
     await api("/api/control", "POST", payload);
   } catch (e) {
@@ -1900,13 +2029,19 @@ function setupBindings() {
     $("modal-notify").classList.remove("hidden");
     try {
       const dev = await api("/api/device");
-      const lines = [
-        `固定網址：${dev.url}`,
-        `裝置識別 ID：${dev.device_id}${dev.dual_link ? "（有線＋Wi-Fi 同時連線，已辨識為同一台裝置）" : ""}`,
-        ...(dev.interfaces || []).map(
-          (i) => `• ${i.type === "wifi" ? "Wi-Fi 無線" : i.type === "ethernet" ? "有線區網" : i.name} (${i.name}): http://${i.ip}:${dev.port}`
-        ),
-      ];
+      const lines = dev.cloud_mode
+        ? [
+            `雲端固定網址：${dev.url}`,
+            `樹莓派 Bridge 狀態：${dev.bridge_online ? "🟢 在線連線中" : "🔌 目前離線"}`,
+            `裝置識別 ID：${dev.device_id}`,
+          ]
+        : [
+            `固定網址：${dev.url}`,
+            `裝置識別 ID：${dev.device_id}${dev.dual_link ? "（有線＋Wi-Fi 同時連線，已辨識為同一台裝置）" : ""}`,
+            ...(dev.interfaces || []).map(
+              (i) => `• ${i.type === "wifi" ? "Wi-Fi 無線" : i.type === "ethernet" ? "有線區網" : i.name} (${i.name}): http://${i.ip}:${dev.port}`
+            ),
+          ];
       $("device-net-info").textContent = lines.join("\n");
     } catch (_) {}
   };
@@ -2013,28 +2148,64 @@ function setupBindings() {
 
   // Safety & Full Cooldown buttons
   $("btn-cooldown").addEventListener("click", async () => {
-    const res = await api("/api/cooldown", "POST", { target_temp: 60 });
-    const phaseNow = res?.state?.phase;
-    if (phaseNow === "IDLE") {
-      showToast("✅ 目前溫度已 ≤ 60°C，已直接全機關閉！");
-    } else {
-      showToast("❄️ 已啟動全機冷卻（關火＋全開風扇，降至 60°C 將自動關閉）");
+    if (state.localSimActive && browserSim) {
+      browserSim.startCooldown(60);
+      showToast("❄️ [模擬] 已啟動全機冷卻（降至 60°C 自動全關）");
+      return;
+    }
+    try {
+      const res = await api("/api/cooldown", "POST", { target_temp: 60 });
+      const phaseNow = res?.state?.phase;
+      if (phaseNow === "IDLE") {
+        showToast("✅ 目前溫度已 ≤ 60°C，已直接全機關閉！");
+      } else {
+        showToast("❄️ 已啟動全機冷卻（關火＋全開風扇，降至 60°C 將自動關閉）");
+      }
+    } catch (err) {
+      showToast(err.message);
     }
   });
   $("btn-estop").addEventListener("click", async () => {
-    await api("/api/estop", "POST");
-    showToast("🚨 已執行緊急停止：火力 0% + 排風 100%");
+    if (state.localSimActive && browserSim) {
+      browserSim.estop();
+      showToast("🚨 [模擬] 已執行緊急停止：火力 0% + 排風 100%");
+      return;
+    }
+    try {
+      await api("/api/estop", "POST");
+      showToast("🚨 已執行緊急停止：火力 0% + 排風 100%");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
   $("btn-off").addEventListener("click", async () => {
-    await api("/api/power_off", "POST");
-    showToast("⏻ 已關閉全部負載");
+    if (state.localSimActive && browserSim) {
+      browserSim.powerOff();
+      showToast("⏻ [模擬] 已關閉全部負載");
+      return;
+    }
+    try {
+      await api("/api/power_off", "POST");
+      showToast("⏻ 已關閉全部負載");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Workflow & Events
   $("btn-preheat").addEventListener("click", async () => {
-    const target = Number($("inp-preheat-target").value) || state.ghost?.charge_temp || 200;
-    await api("/api/preheat", "POST", { target_temp: target });
-    showToast(`🔥 開始自動預熱，到達 ${target}°C 將自動停止加熱並穩溫`);
+    const target = Number($("inp-preheat-target").value) || state.ghost?.charge_temp || 188;
+    if (state.localSimActive && browserSim) {
+      browserSim.startPreheat(target);
+      showToast(`🔥 [模擬] 開始預測 PID 預熱至 ${target}°C`);
+      return;
+    }
+    try {
+      await api("/api/preheat", "POST", { target_temp: target });
+      showToast(`🔥 開始自動預熱，到達 ${target}°C 將自動煞車穩溫`);
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Edit Live Batch Bean Modal
@@ -2221,12 +2392,18 @@ function setupBindings() {
   $("inp-preheat-target").addEventListener("change", async (e) => {
     const t = Number(e.target.value);
     if (t >= 60 && t <= 230) {
+      if (state.localSimActive && browserSim) browserSim.setPreheatTarget(t);
       await api("/api/settings", "POST", { preheat_target: t });
       showToast(`預熱目標溫度已設為 ${t}°C`);
     }
   });
   $("btn-auto-schedule").addEventListener("click", async () => {
     const next = !state.auto_schedule;
+    if (state.localSimActive && browserSim) {
+      browserSim.setAutoSchedule(next);
+      showToast(next ? "🤖 [模擬] 已開啟自動跟隨曲線排程" : "✋ [模擬] 已切換為純手動");
+      return;
+    }
     await api("/api/settings", "POST", { auto_schedule: next });
     showToast(next ? "🤖 已開啟自動跟隨曲線排程" : "✋ 已切換為純手動調整火力/排風");
   });
@@ -2243,47 +2420,107 @@ function setupBindings() {
     btn.addEventListener("click", async () => {
       const ev = btn.dataset.ev;
       const autoCool = $("chk-auto-cool").checked;
-      const res = await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
-      if (ev === "DROP" && res?.event?.saved_roast_id) {
-        const ded = res.event.inventory_deducted;
-        if (ded) {
-          const remTxt = ded.depleted
-            ? "已用完（0g，已自動移出可選豆種）"
-            : `剩餘 ${Math.round(ded.remaining_g)}g`;
-          showToast(`❄️ 已下豆存檔 #${res.event.saved_roast_id}！自動扣庫存 ${Math.round(ded.deducted_g)}g（${remTxt}）`);
+      if (state.localSimActive && browserSim) {
+        browserSim.markEvent(ev, autoCool);
+        if (ev === "DROP" && browserSim.samples.length > 0) {
+          const snap = browserSim.getSnapshot(true);
+          const m = snap.batch_meta || {};
+          const title = composeBeanTitle(m.bean_country, m.bean_process, m.bean_farm, m.roast_level);
+          try {
+            const saved = await api("/api/roasts/save", "POST", {
+              title: `[模擬] ${title}`,
+              bean_country: m.bean_country || "",
+              bean_process: m.bean_process || "",
+              bean_farm: m.bean_farm || "",
+              roast_level: m.roast_level || "",
+              mode: "simulator",
+              profile_id: snap.ghost?.id || "",
+              green_weight_g: m.green_weight_g || 320,
+              roasted_weight_g: 0,
+              duration_sec: snap.events?.DROP?.t || snap.samples[snap.samples.length - 1].t,
+              charge_temp: snap.events?.CHARGE?.bt || 0,
+              drop_temp: snap.events?.DROP?.bt || snap.telemetry.bt,
+              dtr_pct: snap.metrics?.dtr_pct || 0,
+              notes: "瀏覽器離線模擬烘焙（不扣除真實生豆庫存）",
+              events: snap.events,
+              samples: snap.samples,
+            });
+            showToast(`🧪 模擬下豆完成！已存檔為模擬紀錄 #${saved.id}（不扣真實庫存）`);
+          } catch (_) {
+            showToast("🧪 模擬下豆完成！");
+          }
         } else {
-          showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
+          showToast(`[模擬] 已標記事件：${btn.textContent.trim()}`);
         }
-        await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
-      } else {
-        showToast(`已標記事件：${btn.textContent.trim()}`);
+        return;
+      }
+      try {
+        const res = await api("/api/event", "POST", { event: ev, auto_cool_on_drop: autoCool });
+        if (ev === "DROP" && res?.event?.saved_roast_id) {
+          const ded = res.event.inventory_deducted;
+          if (ded) {
+            const remTxt = ded.depleted
+              ? "已用完（0g，已自動移出可選豆種）"
+              : `剩餘 ${Math.round(ded.remaining_g)}g`;
+            showToast(`❄️ 已下豆存檔 #${res.event.saved_roast_id}！自動扣庫存 ${Math.round(ded.deducted_g)}g（${remTxt}）`);
+          } else {
+            showToast(`❄️ 已下豆並自動儲存烘焙紀錄 #${res.event.saved_roast_id}！`);
+          }
+          await Promise.all([loadBeanSuggestions(), loadGreenBeans()]);
+        } else if (ev === "DROP") {
+          showToast("❄️ 已送出下豆冷卻指令，正在同步存檔至雲端...");
+        } else {
+          showToast(`已標記事件：${btn.textContent.trim()}`);
+        }
+      } catch (err) {
+        showToast(err.message);
       }
     });
   });
 
   $("btn-reset").addEventListener("click", async () => {
     if (state.samples.length > 5 && !confirm("確定要清空目前的烘焙曲線並重置嗎？")) return;
-    await api("/api/reset", "POST");
-    showToast("已重置目前曲線");
+    if (state.localSimActive && browserSim) {
+      browserSim.reset();
+      showToast("[模擬] 已重置目前曲線");
+      return;
+    }
+    try {
+      await api("/api/reset", "POST");
+      showToast("已重置目前曲線");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Ghost bar buttons
   $("btn-choose-ghost").addEventListener("click", () => switchView("profiles"));
   $("btn-clear-ghost").addEventListener("click", async () => {
+    if (state.localSimActive && browserSim) browserSim.setGhost(null);
     await api("/api/ghost", "POST", { source: "clear" });
     showToast("已清除背景參考曲線");
   });
 
-  // Simulator bar buttons
+  // Simulator bar buttons (Pure Browser Offline Simulator in Cloud Mode)
   document.querySelectorAll(".speed-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const spd = Number(btn.dataset.speed);
+      if (state.localSimActive && browserSim) {
+        browserSim.setSimSpeed(spd);
+        showToast(`🧪 模擬倍速已設為 ${spd}x`);
+        return;
+      }
       await api("/api/sim", "POST", { sim_speed: spd });
       showToast(`模擬倍速已設為 ${spd}x`);
     });
   });
   $("btn-fast-preheat").addEventListener("click", async () => {
-    const target = state.ghost?.charge_temp || 200;
+    const target = Number($("inp-preheat-target").value) || state.ghost?.charge_temp || 188;
+    if (state.localSimActive && browserSim) {
+      browserSim.fastPreheat(target);
+      showToast(`⚡ [模擬] 已快速預熱至 ${target}°C，可立即按「入豆 Charge」`);
+      return;
+    }
     await api("/api/sim", "POST", { fast_preheat_temp: target });
     showToast(`⚡ 已快速預熱至 ${target}°C，準備好即可按「入豆 Charge」`);
   });
@@ -2377,11 +2614,31 @@ function setupBindings() {
     }
   });
 
-  // Simulator Toggle Switch (Default OFF = Real Hardware)
+  // Simulator Toggle Switch (Pure Browser Offline Simulator in Cloud Mode)
   $("btn-sim-toggle").addEventListener("click", async () => {
+    if (state.cloud_mode) {
+      if (!state.localSimActive) {
+        if (!browserSim && window.BrowserRoasterSimulator) {
+          browserSim = new window.BrowserRoasterSimulator((snap) => applyServerState(snap, true));
+        }
+        state.localSimActive = true;
+        browserSim.start(state.ghost, state.batch_meta, state.preheat_target, state.auto_schedule);
+        showToast("🧪 已開啟純瀏覽器離線模擬（不影響實體烘豆機與庫存）");
+      } else {
+        state.localSimActive = false;
+        if (browserSim) browserSim.stop();
+        if (lastCloudSnap) {
+          applyServerState(lastCloudSnap, false);
+        } else {
+          const fresh = await api("/api/state").catch(() => null);
+          if (fresh) applyServerState(fresh, false);
+        }
+        showToast("🔥 已切回實體烘豆機連線模式");
+      }
+      return;
+    }
     const currentlySim = state.telemetry.mode === "simulator";
     if (!currentlySim) {
-      // Switching Hardware -> Simulator: safe & immediate (sends OFF to real roaster first)
       try {
         await api("/api/mode", "POST", { mode: "simulator" });
         showToast("🧪 已開啟模擬模式（實體烘豆機已安全送出 OFF）");
@@ -2390,7 +2647,6 @@ function setupBindings() {
       }
       return;
     }
-    // Switching Simulator -> Real Hardware: show safety confirmation modal
     $("modal-mode-title").textContent = "🔥 關閉模擬模式，切換至實體烘豆機";
     $("modal-mode-desc").textContent =
       "關閉模擬模式後將直接連線 RPI 序列埠控制真實黑武士烘豆機（連線初期所有火力／馬達會先歸零）。請確認機台周圍安全！";
@@ -2443,10 +2699,14 @@ function setupBindings() {
     const [initial, dev] = await Promise.all([api("/api/state"), api("/api/device").catch(() => null)]);
     applyServerState(initial);
     if (dev) {
-      const nics = (dev.interfaces || [])
-        .map((i) => (i.type === "wifi" ? "Wi-Fi" : i.type === "ethernet" ? "有線" : i.name))
-        .join("+");
-      $("brand-device-sub").textContent = `${dev.mdns_host}:${dev.port} · ${nics || "LAN"} · ID:${dev.device_id.slice(0, 6)}`;
+      if (dev.cloud_mode) {
+        $("brand-device-sub").textContent = `${dev.mdns_host} · Cloudflare 雲端控制台`;
+      } else {
+        const nics = (dev.interfaces || [])
+          .map((i) => (i.type === "wifi" ? "Wi-Fi" : i.type === "ethernet" ? "有線" : i.name))
+          .join("+");
+        $("brand-device-sub").textContent = `${dev.mdns_host}:${dev.port} · ${nics || "LAN"} · ID:${dev.device_id.slice(0, 6)}`;
+      }
     }
   } catch (e) {
     console.error(e);
