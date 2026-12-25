@@ -222,7 +222,7 @@ export class RoasterHub extends DurableObject<Env> {
             filter_fan: 0,
             cool: 0,
             sim_speed: 1.0,
-            last_error: bridgeOnline ? "模組 B 尚未連線" : "",
+            last_error: bridgeOnline ? "TC4 控制器尚未連線" : "",
           };
 
     const metrics =
@@ -329,7 +329,7 @@ export class RoasterHub extends DurableObject<Env> {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingAcks.delete(cmdId);
-        resolve({ ok: false, error: "樹莓派回應逾時，請確認網路與模組 B 連線狀態" });
+        resolve({ ok: false, error: "樹莓派回應逾時，請確認網路與 TC4 控制器連線狀態" });
       }, timeoutMs);
       this.pendingAcks.set(cmdId, { resolve, timer });
       try {

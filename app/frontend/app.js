@@ -390,7 +390,7 @@ function renderLiveUI() {
     hwBadge.textContent = `🔥 實機已連線 (${t.port})`;
   } else {
     hwBadge.className = "hw-badge offline";
-    hwBadge.textContent = `⚠️ 模組 B 未連線 (${t.port})`;
+    hwBadge.textContent = `⚠️ TC4 控制器未連線 (${t.port})`;
   }
 
   const simToggle = $("btn-sim-toggle");
@@ -2420,7 +2420,7 @@ function setupBindings() {
   $("btn-reconnect-hw").addEventListener("click", async () => {
     try {
       await api("/api/reconnect", "POST");
-      showToast("✓ 已重新連線至模組 B！");
+      showToast("✓ 已重新連線至 TC4 控制器！");
     } catch (err) {
       showToast(err.message);
     }

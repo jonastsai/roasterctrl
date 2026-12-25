@@ -152,7 +152,7 @@ class SkyCommandHardwareDriver(BaseRoasterDriver):
                             f"安全保護觸發：豆溫達 {bt:.1f}°C，已自動急停！"
                         )
                     return True
-            self._state.last_error = f"模組 B 未回傳有效數據 ({line!r})"
+            self._state.last_error = f"TC4 控制器未回傳有效數據 ({line!r})"
             return False
         except Exception as exc:
             self._state.last_error = f"讀取錯誤: {exc}"

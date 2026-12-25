@@ -657,7 +657,7 @@ export async function exportArtisanAlog(db: D1Database, id: number): Promise<str
   const alog = {
     version: "2.10.0",
     mode: "C",
-    roastertype: "Skywalker V1 (Black Knight · Module B Cloud)",
+    roastertype: "Skywalker V1 (Black Knight · TC4 Controller Cloud)",
     title: roast.title,
     beans: roast.bean_name,
     weight: [roast.green_weight_g, roast.roasted_weight_g, "g"],

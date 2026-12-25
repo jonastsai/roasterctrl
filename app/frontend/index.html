@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
   <title>黑武士烘豆控制台 · Skywalker Roaster Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261225c" />
 </head>
 <body>
   <div id="app" class="app-shell" data-active-view="console">
@@ -54,7 +54,7 @@
       <!-- Error / Safety Alert Banner (Console page only) -->
       <div id="alert-banner" class="alert-banner hidden">
         <span id="alert-text"></span>
-        <button class="btn btn-outline btn-xs" id="btn-reconnect-hw">↻ 重新連線模組 B</button>
+        <button class="btn btn-outline btn-xs" id="btn-reconnect-hw">↻ 重新連線 TC4 控制器</button>
       </div>
 
       <!-- Preheat Ready / Near Drop / Offline Status Banner (Console page only) -->
@@ -328,7 +328,7 @@
           <!-- Hardware Serial Command Log (visible in Hardware Mode for verifying switches) -->
           <div class="card comm-card" id="comm-card">
             <div class="ctrl-head" style="margin-bottom:6px;">
-              <div class="ctrl-title">📡 模組 B 指令紀錄 <span class="cmd-tag" id="comm-port-tag">/dev/ttyUSB0</span></div>
+              <div class="ctrl-title">📡 TC4 控制器指令紀錄 <span class="cmd-tag" id="comm-port-tag">/dev/ttyUSB0</span></div>
               <span class="muted" style="font-size:11px;">驗證各開關實際送出的指令</span>
             </div>
             <div class="comm-log" id="comm-log">尚未送出控制指令</div>
@@ -790,7 +790,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/simulator.js?v=20261225b"></script>
-  <script src="/static/app.js?v=20261225b"></script>
+  <script src="/static/simulator.js?v=20261225c"></script>
+  <script src="/static/app.js?v=20261225c"></script>
 </body>
 </html>
