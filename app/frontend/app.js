@@ -371,6 +371,10 @@ function renderLiveUI() {
   const m = state.metrics;
 
   // Header indicators & Simulator Toggle (Default OFF = Real Hardware)
+  // Two distinct error layers on Console page only:
+  //   1. rpi_offline      : Cloud <-> Raspberry Pi disconnected (RPI unplugged / no Wi-Fi)
+  //   2. tc4_disconnected : Raspberry Pi is online, but RPI <-> Black Knight TC4 USB controller failed
+  //   3. online           : Full chain Cloud <-> RPI <-> TC4 Black Knight connected
   const isSim = state.localSimActive || t.mode === "simulator";
   const bridgeOnline = !state.cloud_mode || state.bridge_online;
   const hwConnected = bridgeOnline && !!t.connected;
@@ -383,14 +387,14 @@ function renderLiveUI() {
     hwBadge.className = "hw-badge sim";
     hwBadge.textContent = "🧪 離線模擬中";
   } else if (!bridgeOnline) {
-    hwBadge.className = "hw-badge offline";
+    hwBadge.className = "hw-badge rpi-off";
     hwBadge.textContent = "🔌 樹莓派離線";
   } else if (t.connected) {
     hwBadge.className = "hw-badge";
-    hwBadge.textContent = `🔥 實機已連線 (${t.port})`;
+    hwBadge.textContent = `🟢 黑武士已連線 (${t.port})`;
   } else {
     hwBadge.className = "hw-badge offline";
-    hwBadge.textContent = `⚠️ TC4 控制器未連線 (${t.port})`;
+    hwBadge.textContent = `⚠️ 樹莓派在線 · 黑武士未連線`;
   }
 
   const simToggle = $("btn-sim-toggle");
@@ -406,9 +410,14 @@ function renderLiveUI() {
     b.classList.toggle("active", Number(b.dataset.speed) === Math.round(t.sim_speed || 1));
   });
 
-  // Error banner
+  // Layer 2 Error Banner (ONLY when Raspberry Pi IS online, but cannot reach Black Knight TC4 USB)
   const banner = $("alert-banner");
-  if (!isSim && bridgeOnline && t.last_error) {
+  if (!isSim && bridgeOnline && !t.connected) {
+    const detail = t.last_error ? `（${t.last_error}）` : "";
+    $("alert-text").textContent = `⚠️ 樹莓派已連上雲端，但無法連線至黑武士 TC4 控制器 (${t.port}) — 請檢查 USB 連線${detail}`;
+    $("btn-reconnect-hw").classList.remove("hidden");
+    banner.classList.remove("hidden");
+  } else if (!isSim && bridgeOnline && t.last_error) {
     $("alert-text").textContent = `⚠️ ${t.last_error}`;
     $("btn-reconnect-hw").classList.remove("hidden");
     banner.classList.remove("hidden");
@@ -439,8 +448,8 @@ function renderLiveUI() {
   lastPhase = state.phase;
 
   if (!isSim && !bridgeOnline) {
-    stBanner.className = "status-banner cool";
-    stBanner.textContent = "🔌 樹莓派烘豆機目前離線（仍可隨時檢視烘焙紀錄、編輯生豆庫存與待烘批次，或開啟右上角「模擬模式」練習曲線）";
+    stBanner.className = "status-banner rpi-offline";
+    stBanner.textContent = "🔌 樹莓派目前離線（未開機或未連上網路）— 插電開機後將自動連線；離線時仍可管理生豆、排程、查紀錄或開啟模擬模式";
   } else if (state.phase === "COOLDOWN") {
     stBanner.className = "status-banner cool";
     stBanner.textContent = `❄️ 全機冷卻模式運行中：目前 ${t.bt.toFixed(1)}°C → 降至 ${Math.round(state.cooldown_target)}°C 後將自動關閉所有風扇與馬達`;

@@ -191,7 +191,34 @@ export class RoasterHub extends DurableObject<Env> {
   }
 
   private isBridgeOnline(): boolean {
-    return this.getActiveBridgeWs() !== null;
+    const ws = this.getActiveBridgeWs();
+    if (!ws || !this.liveBridge) return false;
+    const ageSec = Date.now() / 1000 - (this.liveBridge.last_seen_at || 0);
+    // RPI Bridge pushes bridge_state every 1s (active) or 3s (idle).
+    // If silent > 12s (e.g. power cord unplugged without TCP FIN), treat as offline!
+    return ageSec <= 12;
+  }
+
+  async alarm(): Promise<void> {
+    const ws = this.getActiveBridgeWs();
+    const ageSec = this.liveBridge ? Date.now() / 1000 - (this.liveBridge.last_seen_at || 0) : 999;
+    if (ws && ageSec > 12) {
+      // Zombie TCP socket detected (RPI unplugged or Wi-Fi died abruptly)
+      for (const old of this.ctx.getWebSockets("bridge")) {
+        try {
+          old.close(1001, "bridge heartbeat timeout");
+        } catch {
+          // ignore
+        }
+      }
+      for (const [id, p] of this.pendingAcks.entries()) {
+        clearTimeout(p.timer);
+        p.resolve({ ok: false, error: "樹莓派連線逾時已離線" });
+        this.pendingAcks.delete(id);
+      }
+      const snap = await this.buildSnapshot(false);
+      this.broadcastToClients(snap);
+    }
   }
 
   private async buildSnapshot(includeSamples = true): Promise<Record<string, any>> {
@@ -224,6 +251,11 @@ export class RoasterHub extends DurableObject<Env> {
             sim_speed: 1.0,
             last_error: bridgeOnline ? "TC4 控制器尚未連線" : "",
           };
+    const connectionStatus = !bridgeOnline
+      ? "rpi_offline"
+      : telemetry.connected
+        ? "online"
+        : "tc4_disconnected";
 
     const metrics =
       bridgeOnline && lb && lb.metrics
@@ -246,6 +278,7 @@ export class RoasterHub extends DurableObject<Env> {
       type: "state",
       cloud_mode: true,
       bridge_online: bridgeOnline,
+      connection_status: connectionStatus,
       bridge_device_id: lb?.device_id || "",
       bridge_last_seen: lb?.last_seen_at || 0,
       phase,
@@ -318,7 +351,7 @@ export class RoasterHub extends DurableObject<Env> {
     payload: Record<string, any> = {},
     timeoutMs = 6000
   ): Promise<{ ok: boolean; error?: string; data?: any }> {
-    const ws = this.getActiveBridgeWs();
+    const ws = this.isBridgeOnline() ? this.getActiveBridgeWs() : null;
     if (!ws) {
       return {
         ok: false,
@@ -681,6 +714,7 @@ export class RoasterHub extends DurableObject<Env> {
         last_seen_at: Date.now() / 1000,
       };
       this.saveBridgeMetaToSql(lb);
+      await this.ctx.storage.setAlarm(Date.now() + 14_000);
       // Only push cloud draft down to RPI if RPI is IDLE (never clobber an active in-progress roast!)
       if (activePhase === "IDLE" || activePhase === "FINISHED") {
         this.sendSessionSyncToBridge(ws);
@@ -730,6 +764,7 @@ export class RoasterHub extends DurableObject<Env> {
         this.saveDraftToSql(this.draft);
       }
       this.saveBridgeMetaToSql(lb);
+      await this.ctx.storage.setAlarm(Date.now() + 14_000);
       const snap = await this.buildSnapshot(Array.isArray(s.samples));
       this.broadcastToClients(snap);
       return;

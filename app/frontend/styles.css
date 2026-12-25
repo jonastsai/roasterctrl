@@ -239,6 +239,16 @@ html, body {
   border-color: var(--sky);
   color: #e0f2fe;
 }
+.status-banner.rpi-offline {
+  background: rgba(100, 116, 139, 0.16);
+  border-color: rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+}
+.hw-badge.rpi-off {
+  background: rgba(100, 116, 139, 0.22);
+  border-color: rgba(148, 163, 184, 0.5);
+  color: #cbd5e1;
+}
 .guard-pill {
   font-size: 10px;
   font-weight: 800;
